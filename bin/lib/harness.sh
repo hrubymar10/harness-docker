@@ -18,6 +18,25 @@ harness_from_launcher() {
   esac
 }
 
+# The state-directory variables of the harnesses that promise a shared home,
+# one per line: those whose HARNESS_EXTRA_FEATURES hold a *_home_shared
+# feature. The container runs them against the directory the launcher mounts,
+# so a forwarded value would point the harness elsewhere. Runs in a subshell so
+# the caller's harness table is left alone.
+harness_shared_home_env_names() {
+  (
+    local harness feature
+    for harness in claude codex pi vibe opencode; do
+      load_harness_spec "$harness"
+      for feature in ${HARNESS_EXTRA_FEATURES[@]+"${HARNESS_EXTRA_FEATURES[@]}"}; do
+        [[ "$feature" == *_home_shared ]] || continue
+        printf '%s\n' "${HARNESS_STATE_DIR_ENVS[@]}"
+        break
+      done
+    done
+  ) | sort -u
+}
+
 load_harness_spec() {
   HARNESS="${1:-}"
   # Features only this harness's launcher has, printed after the common ones by the feature probe.
@@ -45,6 +64,9 @@ load_harness_spec() {
       HARNESS_NOTIFIER=codex-notifier
       HARNESS_STATE_DIR_ENVS=(CODEX_HOME)
       HARNESS_STATE_DIR_SUFFIXES=('')
+      # CODEX_HOME is mounted at the same path on the host and in the container.
+      # A warm app-server may trust the host auth.json stamp only with this feature.
+      HARNESS_EXTRA_FEATURES=(codex_home_shared)
       ;;
     pi)
       HARNESS_BINARY=pi

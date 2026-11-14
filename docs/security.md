@@ -72,7 +72,8 @@ user's temporary files to sandbox processes.
   every process of the same user in the sandbox can read, and in the
   environment of the host-side `docker` client for the length of the session.
   The caller chooses the list; the launcher only refuses names that would change
-  how the container starts or finds programs.
+  how the container starts or finds programs, or that would redirect a harness
+  with a shared home (Claude Code, Codex) away from its mounted state directory.
 - Harness extensions, packages, plugins, skills, prompts, and local instruction
   files are trusted code or trusted input. `~/AGENTS.md` and `~/CLAUDE.md` are
   writable from the sandbox, so a session can change the instructions that

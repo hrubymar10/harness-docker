@@ -51,8 +51,9 @@ _die() {
 
 # The features of this launcher a supervising program can rely on. With
 # HARNESS_DOCKER_PRINT_FEATURES=1 the launcher prints them, one per line, and
-# exits before it touches Docker: a launcher without this probe would run the
-# harness instead, and prints no feature.
+# exits before it starts anything: a launcher without this probe would run the
+# harness instead, and prints no feature. The codex probe also reads the running
+# container's configuration (see _print_codex_home), read-only.
 # Features of one harness's launcher only (HARNESS_EXTRA_FEATURES in harness.sh) follow them.
 HARNESS_DOCKER_FEATURES=(forward_env stop_on_signal)
 
@@ -62,11 +63,15 @@ HARNESS_DOCKER_FEATURES=(forward_env stop_on_signal)
 # value never appears in an argument list (ps shows it to every local user).
 # A listed variable that is unset is skipped, and so is an empty entry. The launcher's own variables,
 # the session variable, and the ones that would change how the container starts
-# or finds programs cannot be forwarded.
+# or finds programs cannot be forwarded. Neither can the state-directory
+# variable of a harness that promises a shared home
+# (harness_shared_home_env_names in harness.sh): a forwarded value would point
+# the harness at a directory other than the mounted one and break that promise.
 _forwarded_env_flags() {
-  local raw name count=0
-  local -a names
+  local raw name count=0 state_name
+  local -a names state_names=()
   forward_env_flags=()
+  while IFS= read -r state_name; do state_names+=("$state_name"); done < <(harness_shared_home_env_names)
   raw="${HARNESS_DOCKER_FORWARD_ENV:-}"
   # read -a splits without pathname expansion, so a `*` in the list reaches the
   # name check below as a `*` instead of turning into file names.
@@ -83,6 +88,12 @@ _forwarded_env_flags() {
         return 1
         ;;
     esac
+    for state_name in "${state_names[@]}"; do
+      [[ "$name" != "$state_name" ]] || {
+        _die "HARNESS_DOCKER_FORWARD_ENV: '$name' cannot be forwarded: it selects a state directory the container mounts."
+        return 1
+      }
+    done
     count=$((count + 1))
     if ((count > 64)); then
       _die "HARNESS_DOCKER_FORWARD_ENV: at most 64 variables can be forwarded."
@@ -91,6 +102,23 @@ _forwarded_env_flags() {
     [[ -n "${!name+x}" ]] || continue
     forward_env_flags+=(-e "$name")
   done
+}
+
+# Prints codex_home=<path> for the running container's CODEX_HOME, so a caller
+# can check auth.json where the container reads it. Read-only: it finds the
+# container a session would use (a `docker ps`, or an inspect with
+# HARNESS_DOCKER_CONTAINER) and inspects it twice; no exec and no relay heal. Prints nothing, and writes nothing to stderr, unless the container is
+# running and the value is an absolute path.
+_print_codex_home() {
+  local container_id status value
+  _load_harness_env
+  { container_id=$(current_agent_container_id) && [[ -n "$container_id" ]]; } 2>/dev/null || return 0
+  status=$(docker inspect --format '{{.State.Status}}' "$container_id" 2>/dev/null) || return 0
+  [[ "$status" == running ]] || return 0
+  value=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container_id" 2>/dev/null \
+    | sed -n 's/^CODEX_HOME=//p' | tail -n 1) || return 0
+  [[ "$value" == /* ]] || return 0
+  printf 'codex_home=%s\n' "$value"
 }
 
 # Trap handler for TERM, INT and HUP. It runs inside harness_main and uses its
@@ -144,6 +172,7 @@ harness_main() {
   load_harness_spec "$HARNESS"
   if [[ "${HARNESS_DOCKER_PRINT_FEATURES:-}" == 1 ]]; then
     printf '%s\n' "${HARNESS_DOCKER_FEATURES[@]}" ${HARNESS_EXTRA_FEATURES[@]+"${HARNESS_EXTRA_FEATURES[@]}"}
+    [[ "$HARNESS" != codex ]] || _print_codex_home
     return 0
   fi
   launch_flags_variable="$(printf '%s' "$HARNESS" | tr '[:lower:]' '[:upper:]')_LAUNCH_FLAGS"

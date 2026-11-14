@@ -28,15 +28,17 @@ harness would fall back to plain text for links and the clipboard.
 A program that starts one harness process per turn, instead of an interactive
 session, can hand the harness per-session settings that must not show up in a
 process list. List their names in `HARNESS_DOCKER_FORWARD_ENV` (separated by
-whitespace or commas) in the launcher's environment or `config/.env`. Each listed
-name that is set is passed with `docker exec -e NAME`, which reads the value from
-the launcher's own environment, so a value never appears in an argument list; a
-listed name that is unset, and an empty entry, is skipped. The launcher refuses, before it starts
-Docker, a name that is not a plain variable name, a list of more than 64 names,
-the session variable, `HARNESS_DOCKER_*`, `DOCKER_*`, `SSH_*`, `LD_*`, `DYLD_*`,
-`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `IFS`, `ENV`, `BASH_ENV`, `TERM`, and
-the terminal identity variables above. See [Security](security.md) for who can
-read what is forwarded.
+whitespace or commas) in the launcher's environment or `config/.env`. Each
+listed name that is set is passed with `docker exec -e NAME`, which reads the
+value from the launcher's own environment, so a value never appears in an
+argument list; a listed name that is unset, and an empty entry, is skipped. The
+launcher refuses, before it starts Docker, a name that is not a plain variable
+name, a list of more than 64 names, the session variable, `HARNESS_DOCKER_*`,
+`DOCKER_*`, `SSH_*`, `LD_*`, `DYLD_*`, `CLAUDE_CONFIG_DIR` and `CODEX_HOME`
+(those harnesses promise a shared home, and a forwarded value would point them
+at a directory other than the mounted one), `PATH`, `HOME`, `USER`, `LOGNAME`,
+`SHELL`, `IFS`, `ENV`, `BASH_ENV`, `TERM`, and the terminal identity variables
+above. See [Security](security.md) for who can read what is forwarded.
 
 A launcher that receives TERM, INT, or HUP ends its session before it exits.
 `docker exec` forwards no signal, so the launcher sends the session's wrapper in
@@ -53,11 +55,19 @@ Such a program can tell what its launcher does: with
 `HARNESS_DOCKER_PRINT_FEATURES=1` the launcher prints its features one per line
 (`forward_env` for the forwarding above and `stop_on_signal` for the signal
 handling; `claude-docker` also prints `claude_home_shared`, which says the
-container works in the host's Claude configuration directory, mounted at the same
-path, so a session made on either side can be continued on the other) and exits
-before it starts Docker. A launcher that predates the
-probe runs the harness instead and prints no feature, so give the probe an
-argument that is harmless there, such as `--version`.
+container works in the host's Claude configuration directory, mounted at the
+same path, so a session made on either side can be continued on the other;
+`codex-docker` prints `codex_home_shared`, which says the container uses the
+same `CODEX_HOME` path as the host) and exits without starting anything. For
+`codex-docker` the probe then reads the running container's configuration,
+read-only, and prints one more line, `codex_home=<path>`, with the container's
+`CODEX_HOME`. A caller should check `auth.json` at that path. The line is absent
+when the container is not running, cannot be inspected, or has no absolute
+`CODEX_HOME`; the caller must then treat the shared home as unknown. This probe
+waits for the Docker daemon to answer, so a caller should apply its own
+deadline. A launcher that predates the probe runs the harness instead and prints
+no feature, so give the probe an argument that is harmless there, such as
+`--version`.
 
 The launchers are `claude-docker`, `codex-docker`, `pi-docker`,
 `vibe-docker`, and `opencode-docker`. Matching `*-docker-vscode-wrapper` commands provide an executable

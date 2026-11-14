@@ -20,9 +20,12 @@ case "$1" in
   info) ;;
   ps) [[ "$*" == *'service=harness'* ]] && echo cid-pinned ;;
   inspect)
+    [[ -z "${MOCK_INSPECT_FAIL:-}" ]] || { echo 'Error: No such object' >&2; exit 1; }
     case "$*" in
-      *State.Status*) echo running ;;
-      *Config.Env*) [[ -z "${MOCK_RELAY_PORT:-}" ]] || printf 'SSH_RELAY_HOST=host.docker.internal\nSSH_RELAY_PORT=%s\n' "$MOCK_RELAY_PORT" ;;
+      *State.Status*) echo "${MOCK_STATUS:-running}" ;;
+      *Config.Env*)
+        [[ -z "${MOCK_RELAY_PORT:-}" ]] || printf 'SSH_RELAY_HOST=host.docker.internal\nSSH_RELAY_PORT=%s\n' "$MOCK_RELAY_PORT"
+        [[ -z "${MOCK_CODEX_HOME+x}" ]] || printf 'CODEX_HOME=%s\n' "$MOCK_CODEX_HOME" ;;
       *com.docker.compose.project*) echo harness-docker-gmanual ;;
       *) echo "$MOUNT" ;;
     esac
@@ -91,18 +94,34 @@ grep -q 'cid-pinned vibe-session --version' "$LOG"
 if grep -q -- '--yolo' "$LOG"; then exit 1; fi
 rm -f "$ENV_FILE"
 
-# The feature probe answers before Docker is touched; a launcher without it would run the harness.
+# The feature probe starts nothing (the codex one only reads the container's configuration); a launcher without it would run the harness.
 : > "$LOG"
 (cd "$TMP/work/project"; HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/opencode-docker" --version > "$TMP/out")
 [[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal' ]]
 [[ ! -s "$LOG" ]]
-# Only the Claude launcher says its configuration directory is the host's.
+# Claude and Codex advertise their host-shared credential directories.
 : > "$LOG"
 (cd "$TMP/work/project"; HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/claude-docker" --version > "$TMP/out")
 [[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nclaude_home_shared' ]]
 [[ ! -s "$LOG" ]]
-(cd "$TMP/work/project"; HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$TMP/out")
-[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal' ]]
+(cd "$TMP/work/project"; MOCK_CODEX_HOME=/abs/.codex HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$TMP/out" 2>"$TMP/err")
+[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\ncodex_home_shared\ncodex_home=/abs/.codex' ]]
+[[ ! -s "$TMP/err" ]]
+if grep -q '^exec ' "$LOG"; then exit 1; fi
+# The codex_home line needs a running container and an absolute CODEX_HOME; otherwise the probe stays quiet and succeeds.
+for case_env in 'MOCK_STATUS=exited MOCK_CODEX_HOME=/abs/.codex' 'MOCK_INSPECT_FAIL=1 MOCK_CODEX_HOME=/abs/.codex' 'MOCK_CODEX_HOME=relative/.codex' 'MOCK_CODEX_HOME=' 'MOCK_UNSET=1'; do
+  : > "$LOG"
+  (cd "$TMP/work/project"; env $case_env HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$TMP/out" 2>"$TMP/err")
+  [[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\ncodex_home_shared' ]]
+  [[ ! -s "$TMP/err" ]]
+  if grep -q '^exec ' "$LOG"; then exit 1; fi
+done
+# HARNESS_DOCKER_CONTAINER selects the container the same way a session does.
+: > "$LOG"
+(cd "$TMP/work/project"; HARNESS_DOCKER_CONTAINER=other-cid MOCK_CODEX_HOME=/abs/.codex HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$TMP/out")
+[[ "$(tail -n 1 "$TMP/out")" == codex_home=/abs/.codex ]]
+grep -q 'inspect .*other-cid' "$LOG"
+if grep -q '^exec ' "$LOG"; then exit 1; fi
 : > "$LOG"
 (cd "$TMP/work/project"; HARNESS_DOCKER_PRINT_FEATURES=0 "$ROOT/bin/opencode-docker" --version >/dev/null)
 grep -q 'exec ' "$LOG"
@@ -127,12 +146,16 @@ if grep -q -- 'OPENCODE_DB' "$LOG"; then exit 1; fi
 # A list that names something that is not a variable, or something the launcher or the container's start depends on, fails before Docker.
 # A file in the working directory that is named like a variable proves a pattern is refused as written, not expanded into it.
 : > "$TMP/work/project/GLOBBED"
-for bad in 'BAD-NAME' '*' 'GLOB*' '?LOBBED' 'GLOBBE[D]' 'PATH' 'OPENCODE_SESSION_ID' 'HARNESS_DOCKER_USER' 'LD_PRELOAD' 'DOCKER_HOST' 'HOME' 'SSH_AUTH_SOCK' '1BAD'; do
+for bad in 'CLAUDE_CONFIG_DIR' 'CODEX_HOME' 'BAD-NAME' '*' 'GLOB*' '?LOBBED' 'GLOBBE[D]' 'PATH' 'OPENCODE_SESSION_ID' 'HARNESS_DOCKER_USER' 'LD_PRELOAD' 'DOCKER_HOST' 'HOME' 'SSH_AUTH_SOCK' '1BAD'; do
   : > "$LOG"
   if (cd "$TMP/work/project"; GLOBBED=value HARNESS_DOCKER_FORWARD_ENV="$bad" "$ROOT/bin/opencode-docker" --version >/dev/null 2>"$TMP/err"); then echo "forwarding '$bad' was allowed" >&2; exit 1; fi
   grep -q 'HARNESS_DOCKER_FORWARD_ENV' "$TMP/err"
   [[ ! -s "$LOG" ]]
 done
+# State-directory variables of harnesses without a shared home stay forwardable.
+: > "$LOG"
+(cd "$TMP/work/project"; XDG_CONFIG_HOME=/x XDG_DATA_HOME=/y OPENCODE_CONFIG_DIR=/z HARNESS_DOCKER_FORWARD_ENV='XDG_CONFIG_HOME XDG_DATA_HOME OPENCODE_CONFIG_DIR' "$ROOT/bin/opencode-docker" --version >/dev/null)
+grep -q -- ' -e XDG_CONFIG_HOME -e XDG_DATA_HOME -e OPENCODE_CONFIG_DIR -e OPENCODE_SESSION_ID=' "$LOG"
 # Empty entries between separators are skipped.
 : > "$LOG"
 (cd "$TMP/work/project"; OPENCODE_DB=/mirrored/state/opencode.db GLOBBED=value HARNESS_DOCKER_FORWARD_ENV=',OPENCODE_DB,,GLOBBED, ' "$ROOT/bin/opencode-docker" --version >/dev/null)

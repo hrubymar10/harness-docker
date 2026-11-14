@@ -13,7 +13,13 @@ Run `codex-docker`; arguments are forwarded after
 `CODEX_LAUNCH_FLAGS` when that override is set. For VS Code, set
 `chatgpt.cliExecutable` to the absolute path of
 `codex-docker-vscode-wrapper`. The launcher exports `CODEX_SESSION_ID` and uses
-the mounted `CODEX_HOME`.
+the mounted `CODEX_HOME`. Its feature probe reports `codex_home_shared`: the
+container reads the same `auth.json` path as the host, so a controller can
+verify the active login before reusing a long-lived Codex process. Older
+launchers without this feature must use one process per turn. The probe also
+prints `codex_home=<path>`, the running container's `CODEX_HOME`, when it can
+read it; check `auth.json` there, and treat the home as unknown when the line is
+missing.
 
 `--no-daemon` keeps the container's Codex off the shared background app-server.
 The host's Codex installs that daemon into `CODEX_HOME/packages` as a host
