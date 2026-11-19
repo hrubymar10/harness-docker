@@ -74,6 +74,17 @@ user's temporary files to sandbox processes.
   The caller chooses the list; the launcher only refuses names that would change
   how the container starts or finds programs, or that would redirect a harness
   with a shared home (Claude Code, Codex) away from its mounted state directory.
+- A command run (`HARNESS_DOCKER_RUN_COMMAND`) gets a narrower environment than
+  a harness session: only the session variables and the command's own name
+  reach `docker exec`. `HARNESS_DOCKER_FORWARD_ENV`, launch flags, and the
+  terminal identity are ignored, so a supervisor's secrets and agent keys cannot
+  reach it, even when `config/.env` lists them. `config/.env` cannot turn the
+  mode on or change what it runs. The command has the same rights as a harness
+  session in that container. Its working directory must stay inside the
+  checkout by path (`..` is refused; a symlink inside the checkout is not
+  resolved or checked), and the exit marker must lie inside the checkout. The
+  exec-ID probe reads the container's process table read-only and can only
+  report whether a descendant exists.
 - Harness extensions, packages, plugins, skills, prompts, and local instruction
   files are trusted code or trusted input. `~/AGENTS.md` and `~/CLAUDE.md` are
   writable from the sandbox, so a session can change the instructions that

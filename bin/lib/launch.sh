@@ -55,7 +55,7 @@ _die() {
 # harness instead, and prints no feature. The codex probe also reads the running
 # container's configuration (see _print_codex_home), read-only.
 # Features of one harness's launcher only (HARNESS_EXTRA_FEATURES in harness.sh) follow them.
-HARNESS_DOCKER_FEATURES=(forward_env stop_on_signal)
+HARNESS_DOCKER_FEATURES=(forward_env stop_on_signal run_command turn_activity)
 
 # HARNESS_DOCKER_FORWARD_ENV lists host variables, separated by whitespace or
 # commas, to hand to the harness for this one session. Only the names reach
@@ -121,6 +121,138 @@ _print_codex_home() {
   printf 'codex_home=%s\n' "$value"
 }
 
+# Runs inside the container, read-only, for HARNESS_DOCKER_PROBE: prints `busy`
+# when the harness of the session (the child of its wrapper, whose pid is in the
+# session pidfile) has a live, non-zombie descendant that started at or after
+# the given time minus two seconds, `idle` otherwise; exits 3 when the session is
+# gone (3: no pidfile yet, 4: cancelled, 5: the wrapper is gone). Start times come from /proc/<pid>/stat and btime in /proc/stat.
+# Usage: sh -c <snippet> sh <pidfile> <since>
+# shellcheck disable=SC2016
+_PROBE_SNIPPET='
+pidfile="$1"; since="$2"
+if [ ! -f "$pidfile" ]; then
+  # No pidfile: not started yet (3), or cancelled before it started (4).
+  [ -e "${pidfile%.pid}.cancelled" ] && exit 4
+  exit 3
+fi
+wrapper=$(cat "$pidfile" 2>/dev/null)
+case "$wrapper" in ""|*[!0-9]*) exit 5 ;; esac
+[ -r "/proc/$wrapper/stat" ] || exit 5
+btime=$(sed -n "s/^btime //p" /proc/stat)
+hz=$(getconf CLK_TCK 2>/dev/null) || hz=100
+case "$hz" in ""|*[!0-9]*|0) hz=100 ;; esac
+table=""
+for stat in /proc/[0-9]*/stat; do
+  pid=${stat#/proc/}; pid=${pid%/stat}
+  read -r line < "$stat" 2>/dev/null || continue
+  # After the command name: state, parent, ..., start time (the 20th word).
+  # shellcheck disable=SC2086
+  set -- ${line##*) }
+  table="$table$pid $2 $1 ${20} "
+done
+# Walks the table as groups of four words: pid, parent, state, start time.
+# The children of the wrapper are the harness; count what runs below them.
+set -f
+set -- $table
+frontier=" "
+while [ "$#" -ge 4 ]; do
+  [ "$2" = "$wrapper" ] && frontier="$frontier$1 "
+  shift 4
+done
+descendants=" "
+rounds=0
+while [ "$frontier" != " " ] && [ "$rounds" -lt 64 ]; do
+  rounds=$((rounds + 1)); next=" "
+  set -- $table
+  while [ "$#" -ge 4 ]; do
+    case "$frontier" in
+      *" $2 "*) case "$descendants" in *" $1 "*) ;; *) descendants="$descendants$1 "; next="$next$1 " ;; esac ;;
+    esac
+    shift 4
+  done
+  frontier=$next
+done
+busy=0
+set -- $table
+while [ "$#" -ge 4 ]; do
+  case "$descendants" in
+    *" $1 "*) [ "$3" = Z ] || { [ $((btime + $4 / hz)) -ge $((since - 2)) ] && busy=1; } ;;
+  esac
+  shift 4
+done
+if [ "$busy" = 1 ]; then echo busy; else echo idle; fi
+'
+
+# HARNESS_DOCKER_PROBE=<token> HARNESS_DOCKER_SINCE=<unix seconds>: tells a
+# supervisor whether a tool is running under the harness of a session this
+# launcher started (`turn_activity`). The token is the value of the
+# HARNESS_DOCKER_EXEC_ID line a launch prints: <container id>:<session id>. It
+# starts nothing and takes no lock: no relay heal, watchdog, heartbeat or
+# `docker info`, only one read-only `docker exec` into that container, which is
+# not necessarily the current generation's. A missing or non-numeric
+# HARNESS_DOCKER_SINCE returns 2; a malformed or unknown token, an ended session
+# and a container that is not running print a message on stderr, nothing on
+# stdout, and return 1.
+# shellcheck disable=SC2031
+_probe_exec_session() {
+  local token="$1" container_id session_id answer status=0
+  if [[ ! "${HARNESS_DOCKER_SINCE:-}" =~ ^[0-9]{1,18}$ ]]; then
+    echo "Error: HARNESS_DOCKER_SINCE must be a unix time in seconds." >&2
+    return 2
+  fi
+  if [[ ! "$token" =~ ^([A-Za-z0-9][A-Za-z0-9_.-]*):([A-Za-z0-9_-]+)$ ]]; then
+    echo "Error: HARNESS_DOCKER_PROBE: malformed token." >&2
+    return 1
+  fi
+  container_id="${BASH_REMATCH[1]}"
+  session_id="${BASH_REMATCH[2]}"
+  # shellcheck source=bin/lib/session-cleanup.sh
+  source "$_LAUNCH_LIB_DIR/session-cleanup.sh"
+  _load_harness_env
+  # The snippet reads the number in base 10: a leading zero would make it octal.
+  answer=$(docker exec "$container_id" sh -c "$_PROBE_SNIPPET" sh \
+    "$(_session_pidfile "$session_id")" "$((10#$HARNESS_DOCKER_SINCE))" 2>/dev/null) || status=$?
+  # No pidfile and no cancel marker: the session is starting if the launcher's
+  # `docker exec` for it is still running here (its command line carries the
+  # session variable), and over otherwise.
+  if ((status == 3)) && pgrep -f "$HARNESS_SESSION_ENV=$session_id" >/dev/null 2>&1; then
+    echo starting
+    return 0
+  fi
+  if ((status != 0)) || [[ "$answer" != busy && "$answer" != idle ]]; then
+    echo "Error: HARNESS_DOCKER_PROBE: no running session for this token." >&2
+    return 1
+  fi
+  printf '%s\n' "$answer"
+}
+
+# Whether a path has a `..` component.
+_has_dotdot() {
+  case "/$1/" in */../*) return 0 ;; *) return 1 ;; esac
+}
+
+# Checks a command run's working directory and exit marker before Docker is
+# involved, and sets command_workdir to where the command starts. The directory
+# is relative to the checkout (the current directory) and may not leave it, and
+# must exist; the marker is an absolute path inside the checkout. The launcher
+# never writes or removes the marker: the command does.
+# Usage: _validate_run_command <cwd> <marker> <checkout>
+_validate_run_command() {
+  local cwd="$1" marker="$2" checkout="${3%/}"
+  command_workdir="$checkout"
+  if [[ -n "$cwd" ]]; then
+    [[ "$cwd" != /* ]] || { _die "HARNESS_DOCKER_CWD must be relative to the current directory."; return 1; }
+    ! _has_dotdot "$cwd" || { _die "HARNESS_DOCKER_CWD may not contain '..'."; return 1; }
+    [[ -d "$checkout/$cwd" ]] || { _die "HARNESS_DOCKER_CWD '$cwd' is not a directory here."; return 1; }
+    command_workdir="$checkout/${cwd%/}"
+  fi
+  if [[ -n "$marker" ]]; then
+    [[ "$marker" == /* ]] || { _die "HARNESS_DOCKER_EXIT_MARKER must be an absolute path."; return 1; }
+    ! _has_dotdot "$marker" || { _die "HARNESS_DOCKER_EXIT_MARKER may not contain '..'."; return 1; }
+    [[ "$marker" == "$checkout/"?* ]] || { _die "HARNESS_DOCKER_EXIT_MARKER must be inside the current directory."; return 1; }
+  fi
+}
+
 # Trap handler for TERM, INT and HUP. It runs inside harness_main and uses its
 # variables. Before `docker exec` starts, and after its session has ended by
 # itself, it only records the signal.
@@ -130,14 +262,23 @@ _launcher_signalled() {
   [[ -z "$exec_pid" ]] || _end_signalled_session
 }
 
-# Ends the session of a signalled launcher, cleans up, and exits with 128 plus
-# the signal number. Like the handler, it uses harness_main's variables.
+# Ends the session of a signalled launcher and exits with 128 plus the signal
+# number, but only when the stop is confirmed: stop_session_now reports that the
+# session stopped, was killed and is gone, or was cancelled before it started.
+# When no attempt confirms it, the launcher exits 125 instead, so a supervisor
+# knows the process may still run; the watchdog and the heartbeat are left in
+# place then, because the watchdog is what ends it later. Like the handler, it
+# uses harness_main's variables.
 # shellcheck disable=SC2031
 _end_signalled_session() {
+  local confirmed=false
   # Only a failed `docker exec` is retried; a session that has not started yet
   # is cancelled by the first attempt.
   for _ in 1 2 3; do
-    stop_session_now "$container_id" "$session_id" "$docker_user" 5 && break
+    if stop_session_now "$container_id" "$session_id" "$docker_user" 5; then
+      confirmed=true
+      break
+    fi
     sleep 0.25
   done
   # The client exits once its session is gone. Give it a second to do so, so that
@@ -148,8 +289,13 @@ _end_signalled_session() {
   done
   kill "$exec_pid" 2>/dev/null
   wait "$exec_pid" 2>/dev/null
-  run_session_cleanup "$container_id" "$session_id" "$generation" "$docker_user"
   trap - TERM INT HUP
+  if ! $confirmed; then
+    _session_debug_log "stop_unconfirmed session_id=$session_id"
+    echo "Error: could not confirm that the session in the container has ended." >&2
+    exit 125
+  fi
+  run_session_cleanup "$container_id" "$session_id" "$generation" "$docker_user" detach
   exit $((128 + $(kill -l "$received_signal")))
 }
 
@@ -157,6 +303,8 @@ harness_main() {
   local script_path derived_harness container_id generation status workdir mounts mounted source_path
   local docker_user session_id exit_code launch_flags_variable launch_flags_was_set
   local launch_flags_host_value relay_port exec_pid received_signal
+  local command_mode="" command_cwd command_marker command_workdir exec_dir
+  local -a command_env terminal_env
   local -a docker_flags launch_flags forward_env_flags
 
   script_path=$(_launcher_script_path "$0")
@@ -175,6 +323,23 @@ harness_main() {
     [[ "$HARNESS" != codex ]] || _print_codex_home
     return 0
   fi
+  if [[ -n "${HARNESS_DOCKER_PROBE+x}" ]]; then
+    _probe_exec_session "$HARNESS_DOCKER_PROBE"
+    return
+  fi
+  # A command run (see docs/lifecycle.md) is decided from the caller's own
+  # environment, before config/.env is read: nothing in that file can switch it
+  # on, change what it runs, or where.
+  if [[ -n "${HARNESS_DOCKER_RUN_COMMAND+x}" ]]; then
+    command_mode=1
+    if [[ -z "$HARNESS_DOCKER_RUN_COMMAND" ]]; then
+      _die "HARNESS_DOCKER_RUN_COMMAND is empty."
+      return 1
+    fi
+    command_cwd="${HARNESS_DOCKER_CWD:-}"
+    command_marker="${HARNESS_DOCKER_EXIT_MARKER:-}"
+    _validate_run_command "$command_cwd" "$command_marker" "$(pwd)" || return 1
+  fi
   launch_flags_variable="$(printf '%s' "$HARNESS" | tr '[:lower:]' '[:upper:]')_LAUNCH_FLAGS"
   launch_flags_was_set="${!launch_flags_variable+x}"
   launch_flags_host_value="${!launch_flags_variable-}"
@@ -182,8 +347,14 @@ harness_main() {
   if [[ -n "$launch_flags_was_set" ]]; then
     export "$launch_flags_variable=$launch_flags_host_value"
   fi
-  _apply_launch_flags_override
-  _forwarded_env_flags || return 1
+  if [[ -n "$command_mode" ]]; then
+    # A command gets the session variables and nothing else.
+    forward_env_flags=()
+    HARNESS_LAUNCH_FLAGS=()
+  else
+    _apply_launch_flags_override
+    _forwarded_env_flags || return 1
+  fi
 
   docker info >/dev/null 2>&1 || {
     _die "Docker is not running."
@@ -225,6 +396,15 @@ harness_main() {
     return 1
   fi
 
+  # A container still on an image from before command runs has a wrapper that
+  # ignores the command and would start the harness instead, so a supervisor
+  # would take a harness session for its command. Refuse, and start nothing.
+  if [[ -n "$command_mode" ]] && ! docker exec "$container_id" sh -c \
+    'grep -q HARNESS_DOCKER_RUN_COMMAND "$(command -v "$1")"' sh "$HARNESS_SESSION_WRAPPER" >/dev/null 2>&1; then
+    _die "the harness container's session wrapper cannot run commands: rebuild it with bin/harness-docker-ctrl rebuild." || true
+    return 126
+  fi
+
   docker_user="${HARNESS_DOCKER_USER:-${HOST_USER:-$(whoami)}}"
   # shellcheck source=bin/lib/session-cleanup.sh
   source "$_LAUNCH_LIB_DIR/session-cleanup.sh"
@@ -239,7 +419,18 @@ harness_main() {
 
   docker_flags=(-i)
   launch_flags=(${HARNESS_LAUNCH_FLAGS[@]+"${HARNESS_LAUNCH_FLAGS[@]}"})
-  if [[ "$HARNESS" == claude && "${HARNESS_LAUNCH_MODE:-}" == claude-vscode ]]; then
+  terminal_env=()
+  command_env=()
+  exec_dir="$workdir"
+  if [[ -n "$command_mode" ]]; then
+    # No terminal and no input: the command reads /dev/null. The wrapper takes
+    # the command from the variable, by name only, never from an argument.
+    docker_flags=()
+    launch_flags=()
+    set --
+    command_env=(-e HARNESS_DOCKER_RUN_COMMAND)
+    exec_dir="$command_workdir"
+  elif [[ "$HARNESS" == claude && "${HARNESS_LAUNCH_MODE:-}" == claude-vscode ]]; then
     (($# > 0)) && shift
     launch_flags=()
   elif [[ -t 0 ]]; then
@@ -248,10 +439,11 @@ harness_main() {
 
   # docker exec starts from the container's environment, so the terminal's identity never
   # arrives on its own and the harness falls back to plain text for links and the clipboard.
-  terminal_env=()
-  for name in TERM_PROGRAM TERM_PROGRAM_VERSION LC_TERMINAL LC_TERMINAL_VERSION; do
-    if [[ -n "${!name:-}" ]]; then terminal_env+=(-e "$name=${!name}"); fi
-  done
+  if [[ -z "$command_mode" ]]; then
+    for name in TERM_PROGRAM TERM_PROGRAM_VERSION LC_TERMINAL LC_TERMINAL_VERSION; do
+      if [[ -n "${!name:-}" ]]; then terminal_env+=(-e "$name=${!name}"); fi
+    done
+  fi
 
   # `docker exec` runs in the background so that a TERM, INT or HUP sent to this
   # launcher alone is handled at once instead of after `docker exec` returns.
@@ -263,15 +455,23 @@ harness_main() {
   trap '_launcher_signalled TERM' TERM
   trap '_launcher_signalled INT' INT
   trap '_launcher_signalled HUP' HUP
+  # A supervisor that asked for it learns which session to probe (see
+  # _probe_exec_session) before the session starts.
+  if [[ "${HARNESS_DOCKER_REPORT_EXEC_ID:-}" == 1 ]]; then
+    printf 'HARNESS_DOCKER_EXEC_ID=%s:%s\n' "$container_id" "$session_id" >&2
+  fi
   set +e
-  docker exec "${docker_flags[@]}" \
+  if [[ -n "$command_mode" ]]; then exec 5</dev/null; else exec 5<&0; fi
+  docker exec ${docker_flags[@]+"${docker_flags[@]}"} \
     ${terminal_env[@]+"${terminal_env[@]}"} \
     ${forward_env_flags[@]+"${forward_env_flags[@]}"} \
+    ${command_env[@]+"${command_env[@]}"} \
     -e "$HARNESS_SESSION_ENV=$session_id" \
     -e "HARNESS_DOCKER_SESSION_PID_DIR=${HARNESS_DOCKER_SESSION_PID_DIR:-/tmp}" \
-    -u "$docker_user" -w "$workdir" "$container_id" \
-    "$HARNESS_SESSION_WRAPPER" ${launch_flags[@]+"${launch_flags[@]}"} "$@" <&0 &
+    -u "$docker_user" -w "$exec_dir" "$container_id" \
+    "$HARNESS_SESSION_WRAPPER" ${launch_flags[@]+"${launch_flags[@]}"} "$@" <&5 &
   exec_pid=$!
+  exec 5<&-
   # From here on a signal ends the session from the trap; one that came earlier is handled now.
   [[ -z "$received_signal" ]] || _end_signalled_session
   wait "$exec_pid"

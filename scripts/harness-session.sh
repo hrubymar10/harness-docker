@@ -75,7 +75,17 @@ trap cleanup HUP TERM INT EXIT
 # Duplicate stdin before backgrounding so non-interactive callers keep a live
 # input stream while this shell remains resident for signal handling.
 exec 3<&0
-"$HARNESS" "$@" <&3 &
+# A command run replaces the harness: the launcher names the command in
+# HARNESS_DOCKER_RUN_COMMAND and nothing else starts. It is taken out of the
+# environment so that the command does not inherit its own text. The wait below
+# reports its status, or 128 plus the number of the signal that killed it.
+if [ "${HARNESS_DOCKER_RUN_COMMAND+x}" = x ]; then
+    RUN_COMMAND=$HARNESS_DOCKER_RUN_COMMAND
+    unset HARNESS_DOCKER_RUN_COMMAND
+    sh -c "$RUN_COMMAND" <&3 &
+else
+    "$HARNESS" "$@" <&3 &
+fi
 HARNESS_PID=$!
 wait "$HARNESS_PID" 2>/dev/null
 EXIT_CODE=$?

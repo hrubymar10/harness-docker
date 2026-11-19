@@ -197,8 +197,11 @@ start_session_watchdog() {
   ' "$parent_pid" "$container" "$pidfile" "$log_file" "$parent_start" "$watchdog_pidfile" "$user" "$_IDLE_STOP_SNIPPET" "$_SESSION_CLEANUP_LIB_DIR/generations.sh" "$heartbeat_file" "$_SESSION_HEARTBEAT_INTERVAL_SECONDS"
 }
 
+# With "detach" as the fifth argument, a launcher that was signalled returns as
+# soon as the session is gone: the reap of retired generations (a `docker compose
+# down`, which can take seconds) runs detached instead of before the exit.
 run_session_cleanup() {
-  local container="$1" session_id="$2" generation="$3" user
+  local container="$1" session_id="$2" generation="$3" user detach="${5:-}"
   user=$(_container_user "${4:-}")
   _session_debug_log "run_session_cleanup session_id=$session_id"
   _do_session_cleanup "$container" "$session_id" || true
@@ -208,9 +211,13 @@ run_session_cleanup() {
   # A blue-green rebuild may have retired this session's generation. Reap
   # only after the pidfile is gone, and never let orchestration affect teardown.
   if [ -f "$_SESSION_CLEANUP_LIB_DIR/generations.sh" ]; then
-    # shellcheck source=bin/lib/generations.sh
-    source "$_SESSION_CLEANUP_LIB_DIR/generations.sh"
-    reap_retired_generations >/dev/null 2>&1 || true
+    if [ "$detach" = detach ]; then
+      _spawn_detached '. "$1" && reap_retired_generations' "$_SESSION_CLEANUP_LIB_DIR/generations.sh"
+    else
+      # shellcheck source=bin/lib/generations.sh
+      source "$_SESSION_CLEANUP_LIB_DIR/generations.sh"
+      reap_retired_generations >/dev/null 2>&1 || true
+    fi
   fi
 }
 
@@ -238,6 +245,9 @@ _do_session_cleanup() {
 # has not written its pidfile yet is cancelled instead: the marker written first
 # makes the wrapper exit before it starts the harness (see harness-session.sh).
 # It runs as the session's user, so that the wrapper can remove the marker.
+# It succeeds only when the stop is confirmed: the wrapper stopped, was killed
+# and is verified gone, or never started. A wrapper that is still alive after the
+# KILL, or a `docker exec` that fails, is a failure the caller may retry.
 # Usage: stop_session_now <container> <session_id> <user> [timeout_seconds]
 stop_session_now() {
   local container="$1" session_id="$2" user="$3" timeout="${4:-5}" pidfile result status
@@ -257,6 +267,9 @@ stop_session_now() {
     while [ "$ticks" -gt 0 ] && alive "$pid"; do sleep 0.1; ticks=$((ticks - 1)); done
     if alive "$pid"; then
       kill -KILL -"$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null
+      ticks=20
+      while [ "$ticks" -gt 0 ] && alive "$pid"; do sleep 0.1; ticks=$((ticks - 1)); done
+      alive "$pid" && { echo "alive pid=$pid"; exit 1; }
       echo "killed pid=$pid"
     else
       echo "stopped pid=$pid"

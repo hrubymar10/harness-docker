@@ -97,22 +97,22 @@ rm -f "$ENV_FILE"
 # The feature probe starts nothing (the codex one only reads the container's configuration); a launcher without it would run the harness.
 : > "$LOG"
 (cd "$TMP/work/project"; HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/opencode-docker" --version > "$TMP/out")
-[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal' ]]
+[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nturn_activity' ]]
 [[ ! -s "$LOG" ]]
 # Claude and Codex advertise their host-shared credential directories.
 : > "$LOG"
 (cd "$TMP/work/project"; HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/claude-docker" --version > "$TMP/out")
-[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nclaude_home_shared' ]]
+[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nturn_activity\nclaude_home_shared' ]]
 [[ ! -s "$LOG" ]]
 (cd "$TMP/work/project"; MOCK_CODEX_HOME=/abs/.codex HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$TMP/out" 2>"$TMP/err")
-[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\ncodex_home_shared\ncodex_home=/abs/.codex' ]]
+[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nturn_activity\ncodex_home_shared\ncodex_home=/abs/.codex' ]]
 [[ ! -s "$TMP/err" ]]
 if grep -q '^exec ' "$LOG"; then exit 1; fi
 # The codex_home line needs a running container and an absolute CODEX_HOME; otherwise the probe stays quiet and succeeds.
 for case_env in 'MOCK_STATUS=exited MOCK_CODEX_HOME=/abs/.codex' 'MOCK_INSPECT_FAIL=1 MOCK_CODEX_HOME=/abs/.codex' 'MOCK_CODEX_HOME=relative/.codex' 'MOCK_CODEX_HOME=' 'MOCK_UNSET=1'; do
   : > "$LOG"
   (cd "$TMP/work/project"; env $case_env HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$TMP/out" 2>"$TMP/err")
-  [[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\ncodex_home_shared' ]]
+  [[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nturn_activity\ncodex_home_shared' ]]
   [[ ! -s "$TMP/err" ]]
   if grep -q '^exec ' "$LOG"; then exit 1; fi
 done
