@@ -12,7 +12,10 @@ The initial defense-in-depth helpers are:
   capability, privilege, and device settings;
 - the in-container Docker wrapper, which narrows normal CLI use and blocks
   high-risk convenience commands while retaining common Compose, build, and
-  debugging workflows; and
+  debugging workflows. `rmi` is allowed so a session can remove images it
+  built; it can also remove any other image on the host daemon, including a
+  sandbox's own, which the next rebuild restores. Bulk cleanup such as
+  `system prune` and `image prune` stays blocked; and
 - the Git configuration and wrappers, which provide an explicit place for
   push-policy enforcement. The guarded Git command rejects tag publication and
   pushes to configured protected branches, while its explicitly named real

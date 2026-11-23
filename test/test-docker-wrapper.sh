@@ -80,6 +80,21 @@ else
   fail "existing allowlisted command was not forwarded"
 fi
 
+"$WRAPPER" rmi project:old
+if tail -n 1 "$LOG" | grep -Fqx 'DOCKER_BUILDKIT=unset|rmi project:old '; then
+  ok "rmi is forwarded"
+else
+  fail "rmi was not forwarded"
+fi
+
+if "$WRAPPER" system prune -af 2> "$TMP_ROOT/blocked.err"; then
+  fail "system prune was forwarded"
+elif grep -Fq 'docker system is blocked' "$TMP_ROOT/blocked.err"; then
+  ok "commands outside the allowlist stay blocked"
+else
+  fail "blocked command printed no reason"
+fi
+
 echo
 echo "═══════════════════════════════"
 echo "Results: $PASS passed, $FAIL failed"
