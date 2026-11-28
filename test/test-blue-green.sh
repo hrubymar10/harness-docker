@@ -159,4 +159,87 @@ wait_bounded 15 "$watchdog_runner"
 assert_eq "$(down_count)" "$((before_clean_exit + 1))"
 assert_eq "$(tail -n 1 "$MOCK_DOWN_CALLS")" harness-docker-gold
 
+# A generation being started is not current yet and has no session heartbeats,
+# so without protection a concurrent reap composes it down mid-start. The
+# builder heartbeat is a marker the reaper counts as a live session, kept
+# fresh by a background child that dies with the controller.
+_BUILDER_HEARTBEAT_INTERVAL_SECONDS=0.1
+printf '%s\n' 'harness-docker-gstarting|container-starting' >> "$MOCK_CONTAINERS"
+start_builder_heartbeat starting
+builder_heartbeat="$TEST_ROOT/config/.generations/starting/builder-start.hb"
+[[ -f "$builder_heartbeat" ]]
+assert_eq "$(generation_session_count starting)" 1
+
+# The refresher keeps the marker fresh on its cadence while the start runs.
+initial_mtime=$(heartbeat_mtime "$builder_heartbeat")
+sleep 1.2
+(( $(heartbeat_mtime "$builder_heartbeat") > initial_mtime ))
+
+# While the start is still in progress, a concurrent reap does not down the
+# starting generation.
+downs_before_start_reap=$(down_count)
+reap_retired_generations
+assert_eq "$(down_count)" "$downs_before_start_reap"
+grep -q 'harness-docker-gstarting|' "$MOCK_CONTAINERS"
+
+# After the pointer switches, the controller removes the marker and stops the
+# refresher, which neither lingers nor recreates the marker.
+refresher_pid=$BUILDER_HEARTBEAT_PID
+stop_builder_heartbeat starting
+[[ ! -f "$builder_heartbeat" ]]
+wait "$refresher_pid" 2>/dev/null || true
+if kill -0 "$refresher_pid" 2>/dev/null; then
+  echo "builder heartbeat refresher outlived its controller" >&2; exit 1
+fi
+sleep 0.4
+[[ ! -f "$builder_heartbeat" ]]
+
+# The refresher ends on its own when the controller it watches is gone.
+mkdir -p "$TEST_ROOT/config/.generations/watched"
+watched_heartbeat="$TEST_ROOT/config/.generations/watched/builder-start.hb"
+touch "$watched_heartbeat"
+sleep 30 & watched_parent=$!
+watched_parent_start=$(ps -o lstart= -p "$watched_parent")
+bash -c "$_builder_heartbeat_script" sh "$watched_parent" "$watched_parent_start" \
+  "$watched_heartbeat" 0.1 >/dev/null 2>&1 </dev/null &
+watched_refresher=$!
+sleep 0.4
+[[ -f "$watched_heartbeat" ]]
+watched_mtime=$(heartbeat_mtime "$watched_heartbeat")
+sleep 1.2
+(( $(heartbeat_mtime "$watched_heartbeat") > watched_mtime ))
+kill "$watched_parent" 2>/dev/null || true
+wait_bounded 15 "$watched_parent" 2>/dev/null || true
+wait_bounded 15 "$watched_refresher"
+
+# A refresher whose parent identity cannot be resolved never refreshes at all.
+orphan_heartbeat="$TEST_ROOT/config/.generations/watched/orphan.hb"
+bash -c "$_builder_heartbeat_script" sh 999999 "" "$orphan_heartbeat" 0.1 \
+  >/dev/null 2>&1 </dev/null &
+orphan_refresher=$!
+wait_bounded 15 "$orphan_refresher"
+[[ ! -f "$orphan_heartbeat" ]]
+
+# A start abandoned with a dead controller leaves the marker behind, and the
+# generation becomes reapable once that marker is stale.
+start_builder_heartbeat starting
+abandoned_refresher=$BUILDER_HEARTBEAT_PID
+sleep 0.3
+kill "$abandoned_refresher" 2>/dev/null || true
+wait "$abandoned_refresher" 2>/dev/null || true
+touch -t 200001010000 "$builder_heartbeat"
+assert_eq "$(generation_session_count starting)" 0
+downs_before_abandoned_reap=$(down_count)
+reap_retired_generations
+assert_eq "$((downs_before_abandoned_reap + 1))" "$(down_count)"
+assert_eq "$(tail -n 1 "$MOCK_DOWN_CALLS")" harness-docker-gstarting
+[[ ! -d "$TEST_ROOT/config/.generations/starting" ]]
+
+# A failed build downs its own project and stops the heartbeat, and the empty
+# generation directory goes with them instead of lingering unreferenced.
+start_builder_heartbeat starting
+docker compose -p harness-docker-gstarting -f "$TEST_ROOT/docker-compose.yml" down >/dev/null
+stop_builder_heartbeat starting
+[[ ! -d "$TEST_ROOT/config/.generations/starting" ]]
+
 echo 'blue-green generation guarantees: ok'

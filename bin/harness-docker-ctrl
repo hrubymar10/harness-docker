@@ -559,6 +559,10 @@ start_generation() {
   generation_image_override "$version"
   image_override="$IMAGE_OVERRIDE"
   echo "Building generation $generation (version $version)..."
+  # The reaper counts the builder heartbeat as a live session, so a concurrent
+  # cleanup cannot down this generation while it is built and started. Failure
+  # is non-fatal: without a refresher the marker just expires like today.
+  start_builder_heartbeat "$generation" || true
 
   local effective_mint="$mint"
   [[ "$no_cache" == true ]] && effective_mint=true
@@ -568,7 +572,10 @@ start_generation() {
   [[ "$no_cache" != true ]] || build_args+=(--no-cache)
   [[ -z "$HARNESS_REFRESH_TOKEN" ]] || build_args+=(--build-arg "HARNESS_REFRESH=$HARNESS_REFRESH_TOKEN")
 
-  "${build_args[@]}"
+  if ! "${build_args[@]}"; then
+    stop_builder_heartbeat "$generation"
+    return 1
+  fi
   persist_harness_refresh
   tag_latest
   echo "Starting generation $generation..."
@@ -576,6 +583,7 @@ start_generation() {
   if ! wait_for_generation "$generation"; then
     echo "Generation $generation failed health checks; removing it." >&2
     docker compose -p "$project" "${COMPOSE_FILES[@]}" -f "$image_override" down || true
+    stop_builder_heartbeat "$generation"
     return 1
   fi
   STARTED_GENERATION="$generation"
@@ -726,6 +734,7 @@ cmd_start() {
   start_generation "$no_cache" false
   generation="$STARTED_GENERATION"
   write_current_generation "$generation"
+  stop_builder_heartbeat "$generation"
   reap_retired_generations
   start_ssh_relay
   sync_mcpbridge
@@ -755,6 +764,7 @@ cmd_rebuild() {
   start_generation "$no_cache" true
   generation="$STARTED_GENERATION"
   write_current_generation "$generation"
+  stop_builder_heartbeat "$generation"
   reap_retired_generations
   start_ssh_relay
   sync_mcpbridge

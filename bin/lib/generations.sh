@@ -8,6 +8,8 @@ _GENERATION_POINTER="$HARNESS_DOCKER_ROOT/config/.current-generation"
 _GENERATIONS_DIR="$HARNESS_DOCKER_ROOT/config/.generations"
 _SESSION_HEARTBEAT_INTERVAL_SECONDS=15
 _SESSION_HEARTBEAT_STALE_AFTER_SECONDS=60
+_BUILDER_HEARTBEAT_INTERVAL_SECONDS=15
+_BUILDER_HEARTBEAT_FILE=builder-start.hb
 
 _valid_generation() {
   [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
@@ -40,6 +42,73 @@ write_current_generation() {
 
 clear_current_generation() {
   rm -f "$_GENERATION_POINTER"
+}
+
+builder_heartbeat_file() {
+  local generation="$1"
+  _valid_generation "$generation" || return 1
+  printf '%s/%s/%s' "$_GENERATIONS_DIR" "$generation" "$_BUILDER_HEARTBEAT_FILE"
+}
+
+# A generation being built and started matches every reaper condition until the
+# pointer switches: it is not current yet and it has no session heartbeats, so
+# a concurrent cleanup could compose it down mid-start. The builder heartbeat
+# is a marker the reaper counts as a live session. It is written before the
+# generation's Compose project can first exist and kept fresh by a background
+# refresher while the start runs; the caller removes it right after the pointer
+# switch, and if the controller dies the refresher dies with it, so the marker
+# goes stale and a crashed start is still collected by the reaper.
+# shellcheck disable=SC2016
+_builder_heartbeat_script='
+parent_pid="$1"
+parent_start="$2"
+file="$3"
+interval="$4"
+alive() {
+  if [ -n "$parent_start" ]; then
+    [ "$(ps -o lstart= -p "$parent_pid" 2>/dev/null)" = "$parent_start" ]
+  else
+    kill -0 "$parent_pid" 2>/dev/null
+  fi
+}
+while alive; do
+  sleep "$interval"
+  alive || break
+  # A removed marker means the caller switched the pointer or cleaned up; a
+  # refresh must never recreate it.
+  [ -f "$file" ] || exit 0
+  touch "$file" 2>/dev/null || true
+done
+'
+
+start_builder_heartbeat() {
+  local generation="$1" file parent_start
+  file=$(builder_heartbeat_file "$generation") || return 1
+  mkdir -p "$_GENERATIONS_DIR/$generation" || return 1
+  touch "$file" || return 1
+  # A plain background child (not detached) keeps its pid in $! for the
+  # caller; stdio onto /dev/null closes the inherited fds. Its lifetime is
+  # governed by the parent-identity watch inside the script, so it also ends
+  # when the controller is killed, and no shell exits behind it.
+  BUILDER_HEARTBEAT_PID=""
+  parent_start=$(ps -o lstart= -p "$$" 2>/dev/null) || true
+  bash -c "$_builder_heartbeat_script" sh "$$" "$parent_start" "$file" \
+    "$_BUILDER_HEARTBEAT_INTERVAL_SECONDS" >/dev/null 2>&1 </dev/null &
+  BUILDER_HEARTBEAT_PID=$!
+  return 0
+}
+
+stop_builder_heartbeat() {
+  local generation="$1" file
+  file=$(builder_heartbeat_file "$generation") || return 1
+  if [[ -n "${BUILDER_HEARTBEAT_PID:-}" ]]; then
+    kill "$BUILDER_HEARTBEAT_PID" 2>/dev/null || true
+    wait "$BUILDER_HEARTBEAT_PID" 2>/dev/null || true
+  fi
+  rm -f "$file"
+  rmdir "$_GENERATIONS_DIR/$generation" 2>/dev/null || true
+  BUILDER_HEARTBEAT_PID=""
+  return 0
 }
 
 generation_session_count() {

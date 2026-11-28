@@ -38,6 +38,15 @@ expired. The heartbeat matters for launchers that run inside the sandbox: they
 live in another process namespace, so the host's process table never shows
 them, but the checkout and its heartbeats are mounted at the same path.
 
+A start protects itself the same way. Before a new generation's Compose project
+can first exist, `start` and `rebuild` write a builder heartbeat under
+`config/.generations/<generation>/` and keep it fresh while the image builds
+and the health checks run, so a cleanup running concurrently counts the
+starting generation as live instead of composing it down mid-start. The marker
+is removed right after the pointer switches. If the starting controller dies,
+its refresher dies with it and the marker simply expires, so an abandoned
+start is collected like any other idle generation.
+
 Automatic cleanup and `harness-docker-ctrl gc` discover generations from their
 Compose project labels. They always protect the current pointer and any
 non-current generation with a live heartbeat; every other non-current Compose
