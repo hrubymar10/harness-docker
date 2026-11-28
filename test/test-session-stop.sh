@@ -4,19 +4,18 @@
 # machine in its own session, as Docker does, and like Docker it never forwards
 # a signal to it.
 set -euo pipefail
+exec </dev/null
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP=$(mktemp -d); POINTER="$ROOT/config/.current-generation"; POINTER_BACKUP=""
-ENV_FILE="$ROOT/config/.env"; ENV_BACKUP=""
+source "$ROOT/test/bounded-wait.sh"
+TMP=$(mktemp -d); source "$ROOT/test/fixture-root.sh"; make_fixture_root
+POINTER="$ROOT/config/.current-generation"
+ENV_FILE="$ROOT/config/.env"
 restore() {
   local pid
-  if [[ -n "$POINTER_BACKUP" ]]; then cp "$POINTER_BACKUP" "$POINTER"; else rm -f "$POINTER"; fi
-  if [[ -n "$ENV_BACKUP" ]]; then mv "$ENV_BACKUP" "$ENV_FILE"; else rm -f "$ENV_FILE"; fi
   for pid in $(cat "$TMP"/harness-*.pid 2>/dev/null); do kill -KILL "$pid" 2>/dev/null || true; done
   rm -rf "$TMP"
 }
 trap restore EXIT
-if [[ -f "$POINTER" ]]; then POINTER_BACKUP="$TMP/current-generation.bak"; cp "$POINTER" "$POINTER_BACKUP"; fi
-if [[ -f "$ENV_FILE" ]]; then ENV_BACKUP="$TMP/env.bak"; mv "$ENV_FILE" "$ENV_BACKUP"; fi
 mkdir -p "$TMP/bin" "$TMP/session-bin" "$TMP/pids" "$TMP/work/project"; printf 'manual\n' > "$POINTER"
 ln -s "$ROOT/scripts/harness-session.sh" "$TMP/session-bin/claude-session"
 
@@ -62,8 +61,12 @@ case "$1" in
       session=$!
       # Bash reports a killed job on stderr; the session's own stderr is kept.
       exec 2>/dev/null
+      (sleep 15; kill -KILL "$session" 2>/dev/null || true) 4>&- 6>&- & timeout_pid=$!
       wait "$session"
-      exit "$?"
+      status=$?
+      kill "$timeout_pid" 2>/dev/null || true
+      wait "$timeout_pid" 2>/dev/null || true
+      exit "$status"
     fi
     [[ "${MOCK_EXEC_FAIL:-}" != 1 ]] || exit 1
     # The container's wrapper from before command runs does not mention the variable.
@@ -123,7 +126,7 @@ for signal in TERM INT HUP; do
     running "$harness"; running "$wrapper"
     start=$SECONDS
     kill -"$signal" "$launcher"
-    status=0; wait "$launcher" || status=$?
+    status=0; wait_bounded 15 "$launcher" || status=$?
     # The launcher exits only after the session is gone, well before the watchdog's next heartbeat.
     [[ "$status" == $((128 + $(kill -l "$signal"))) ]] || { echo "$signal: launcher exited $status" >&2; exit 1; }
     if running "$harness" || running "$wrapper"; then echo "$signal: session outlived the launcher" >&2; exit 1; fi
@@ -143,7 +146,7 @@ rm -f "$TMP/in"; mkfifo "$TMP/in"; exec 4<>"$TMP/in"
 launcher=$!
 wait_for 'grep -q start_watchdog "$TMP/debug.log"'
 kill -TERM "$launcher"
-status=0; wait "$launcher" || status=$?
+status=0; wait_bounded 15 "$launcher" || status=$?
 [[ "$status" == 143 ]]
 grep -q 'stop_session_now .* result=cancelled_before_start' "$TMP/debug.log"
 # Let the session come up after the launcher has exited.
@@ -164,7 +167,7 @@ launcher=$!
 set +m
 wait_for '[[ -s "$HARNESS_PID_FILE" && -n "$(session_pidfile)" ]]'
 kill -TERM "$launcher"
-status=0; wait "$launcher" || status=$?
+status=0; wait_bounded 15 "$launcher" || status=$?
 [[ "$status" == 143 ]]
 [[ -e "$HELPER_DONE" ]] || { echo "a helper of the session was killed before it finished" >&2; exit 1; }
 exec 4>&-
@@ -179,12 +182,14 @@ printf 'HARNESS_DOCKER_FORWARD_ENV=FWD_SECRET\nCLAUDE_LAUNCH_FLAGS=--bogus\n' > 
 : > "$DOCKER_LOG"; rm -f "$TMP/err"
 status=0
 out=$(cd "$project"; SUPERVISOR_AGENT_KEY=agent-key-value FWD_SECRET=fwd-value HARNESS_DOCKER_FORWARD_ENV=FWD_SECRET \
-  HARNESS_DOCKER_RUN_COMMAND='echo out-line; echo err-line >&2; echo "input=$(cat | wc -c)"; env | grep -E "^(SUPERVISOR_AGENT_KEY|FWD_SECRET|HARNESS_DOCKER_RUN_COMMAND)=" ; pwd; exit 7' \
+  HARNESS_DOCKER_RUN_COMMAND='echo out-line; echo err-line >&2; echo "input=$(cat | wc -c | tr -d "[:space:]")"; env | grep -E "^(SUPERVISOR_AGENT_KEY|FWD_SECRET|HARNESS_DOCKER_RUN_COMMAND)=" ; pwd; exit 7' \
   HARNESS_DOCKER_CWD=sub HARNESS_DOCKER_EXIT_MARKER="$project/.marker" \
   "$ROOT/bin/claude-docker" --version 2>"$TMP/err" <<< 'typed input') || status=$?
 rm -f "$ENV_FILE"
 [[ "$status" == 7 ]] || { echo "command exited $status, not 7" >&2; exit 1; }
-[[ "$out" == $'out-line\ninput=0\n'"$project/sub" ]] || { echo "unexpected command output: $out" >&2; exit 1; }
+# BSD wc pads its count, so the command strips it; mktemp directories may sit behind a symlink
+# (macOS /var is /private/var) and pwd inside the command reports the physical path.
+[[ "$out" == $'out-line\ninput=0\n'"$(cd "$project/sub" && pwd -P)" ]] || { echo "unexpected command output: $out" >&2; exit 1; }
 [[ "$(cat "$TMP/err")" == err-line ]]
 [[ ! -e "$project/.marker" && ! -e "$HARNESS_PID_FILE" ]]
 [[ -z "$(session_pidfile)" ]]
@@ -242,7 +247,7 @@ for variant in plain ignore-term unconfirmed; do
   sleep 0.5
   start=$SECONDS
   kill -TERM "$launcher"
-  status=0; wait "$launcher" || status=$?
+  status=0; wait_bounded 15 "$launcher" || status=$?
   elapsed=$((SECONDS - start))
   if [[ "$variant" == unconfirmed ]]; then
     [[ "$status" == 125 ]] || { echo "unconfirmed stop: launcher exited $status, not 125" >&2; exit 1; }
@@ -325,11 +330,11 @@ if [[ -d /proc/self ]]; then
   wait_for '[[ -f "$TMP/pids/claude-session-${token#*:}.pid" ]]'
   [[ "$(probe "$(date +%s)")" == idle ]]
   exec 6>&-
-  wait "$starting"
+  wait_bounded 15 "$starting"
   unset SESSION_START_DELAY
   # An ended session's token fails instead of reporting idle.
   exec 4>&-
-  wait "$launcher"
+  wait_bounded 15 "$launcher"
   status=0; answer=$(probe "$(date +%s)" 2>/dev/null) || status=$?
   [[ "$status" == 1 && -z "$answer" ]]
 fi

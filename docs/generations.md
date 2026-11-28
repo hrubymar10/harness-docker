@@ -32,6 +32,12 @@ seconds after its last refresh, so a force-quit or host crash eventually makes
 the session eligible for collection without relying on state inside the
 container.
 
+A launch also sweeps sessions whose launcher is gone. A session counts as gone
+only when no host process carries its session variable and its heartbeat has
+expired. The heartbeat matters for launchers that run inside the sandbox: they
+live in another process namespace, so the host's process table never shows
+them, but the checkout and its heartbeats are mounted at the same path.
+
 Automatic cleanup and `harness-docker-ctrl gc` discover generations from their
 Compose project labels. They always protect the current pointer and any
 non-current generation with a live heartbeat; every other non-current Compose

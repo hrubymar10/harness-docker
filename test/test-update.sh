@@ -5,8 +5,19 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/harness-update.XXXXXX")
 trap 'rm -rf "$TEST_ROOT"' EXIT
 mkdir -p "$TEST_ROOT/seed/bin/lib" "$TEST_ROOT/seed/config" "$TEST_ROOT/home"
-TEST_GIT=$(command -v git)
-[[ ! -x /usr/libexec/git-real/git ]] || TEST_GIT=/usr/libexec/git-real/git
+# Prefer an unwrapped system binary and a private PATH so host git wrappers
+# cannot run when a system Git installation is available.
+if [[ -x /usr/libexec/git-real/git ]]; then TEST_GIT=/usr/libexec/git-real/git
+elif [[ -x /usr/bin/git ]]; then TEST_GIT=/usr/bin/git
+else TEST_GIT=$(command -v git || true)
+fi
+[[ -x "$TEST_GIT" ]] || { echo 'system git is unavailable' >&2; exit 1; }
+mkdir -p "$TEST_ROOT/git-bin"
+ln -s "$TEST_GIT" "$TEST_ROOT/git-bin/git"
+export PATH="$TEST_ROOT/git-bin:$PATH" GIT_TERMINAL_PROMPT=0
+export GIT_SSH_COMMAND='ssh -oBatchMode=yes -oNumberOfPasswordPrompts=0'
+export GIT_ALLOW_PROTOCOL=file GIT_PROTOCOL_FROM_USER=0
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 mkdir -p "$TEST_ROOT/git-exec"
 cat > "$TEST_ROOT/git-exec/git-upload-pack" <<EOF
 #!/bin/sh
@@ -34,7 +45,7 @@ CTRL="$TEST_ROOT/local/bin/harness-docker-ctrl"
 REMOTE="$TEST_ROOT/remote.git"
 COMMON_ENV=(HOME="$TEST_ROOT/home" GIT_EXEC_PATH="$TEST_ROOT/git-exec" HARNESS_DOCKER_UPDATE_REMOTE="$REMOTE" HARNESS_DOCKER_UPDATE_TIMEOUT_SECONDS=2)
 
-run_ctrl() { env "${COMMON_ENV[@]}" "$CTRL" "$@"; }
+run_ctrl() { python3 "$ROOT/test/run-with-timeout.py" 30 env "${COMMON_ENV[@]}" "$CTRL" "$@" </dev/null; }
 assert_contains() { grep -F "$2" "$1" >/dev/null || { echo "missing '$2' in $1" >&2; exit 1; }; }
 
 run_ctrl update --check > "$TEST_ROOT/current.out"
@@ -51,13 +62,8 @@ assert_contains "$TEST_ROOT/behind.out" 'harness-docker update available:'
 run_ctrl beeper-stop > "$TEST_ROOT/passive-behind.out" 2>&1
 assert_contains "$TEST_ROOT/passive-behind.out" 'continuing without update'
 
-cat > "$TEST_ROOT/pty-run.py" <<'PY'
-import os, pty, sys
-status = pty.spawn(sys.argv[1:])
-raise SystemExit(os.waitstatus_to_exitcode(status))
-PY
 config_before=$(git -C "$TEST_ROOT/local" hash-object .git/config)
-printf '\n' | env "${COMMON_ENV[@]}" python3 "$TEST_ROOT/pty-run.py" "$CTRL" beeper-stop > "$TEST_ROOT/interactive.out" 2>&1
+env "${COMMON_ENV[@]}" PTY_SEND_NEWLINE=1 python3 "$ROOT/test/pty-run.py" "$CTRL" beeper-stop > "$TEST_ROOT/interactive.out" 2>&1
 assert_contains "$TEST_ROOT/interactive.out" 'harness-docker update available. update now? (Y/n)'
 assert_contains "$TEST_ROOT/interactive.out" 'Updated harness-docker from'
 assert_eq_remote=$(git --git-dir="$REMOTE" rev-parse refs/heads/main)
@@ -91,11 +97,11 @@ if run_ctrl update > "$TEST_ROOT/non-default-update.out" 2>&1; then exit 1; fi
 assert_contains "$TEST_ROOT/non-default-update.out" 'update refused'
 "$TEST_GIT" -C "$TEST_ROOT/local" switch -q main
 
-env HOME="$TEST_ROOT/home" HARNESS_DOCKER_UPDATE_REMOTE="$TEST_ROOT/missing.git" HARNESS_DOCKER_UPDATE_TIMEOUT_SECONDS=1 \
-  "$CTRL" update --check > "$TEST_ROOT/unreachable.out"
+python3 "$ROOT/test/run-with-timeout.py" 30 env HOME="$TEST_ROOT/home" HARNESS_DOCKER_UPDATE_REMOTE="$TEST_ROOT/missing.git" HARNESS_DOCKER_UPDATE_TIMEOUT_SECONDS=1 \
+  "$CTRL" update --check > "$TEST_ROOT/unreachable.out" </dev/null
 assert_contains "$TEST_ROOT/unreachable.out" 'is unreachable'
-env HOME="$TEST_ROOT/home" HARNESS_DOCKER_UPDATE_REMOTE="$TEST_ROOT/missing.git" HARNESS_DOCKER_UPDATE_TIMEOUT_SECONDS=1 \
-  "$CTRL" beeper-stop > "$TEST_ROOT/passive-unreachable.out" 2>&1
+python3 "$ROOT/test/run-with-timeout.py" 30 env HOME="$TEST_ROOT/home" HARNESS_DOCKER_UPDATE_REMOTE="$TEST_ROOT/missing.git" HARNESS_DOCKER_UPDATE_TIMEOUT_SECONDS=1 \
+  "$CTRL" beeper-stop > "$TEST_ROOT/passive-unreachable.out" 2>&1 </dev/null
 [[ ! -s "$TEST_ROOT/passive-unreachable.out" ]]
 
 # Diverge the local default branch and remote, then accept the passive offer.
@@ -108,7 +114,7 @@ printf 'remote-divergence\n' >> "$TEST_ROOT/publisher/state"
 "$TEST_GIT" -C "$TEST_ROOT/publisher" add state
 "$TEST_GIT" -C "$TEST_ROOT/publisher" commit -q -m remote-divergence
 "$TEST_GIT" -C "$TEST_ROOT/publisher" push -q --receive-pack="$TEST_GIT receive-pack" origin main
-printf '\n' | env "${COMMON_ENV[@]}" python3 "$TEST_ROOT/pty-run.py" "$CTRL" beeper-stop > "$TEST_ROOT/rollback.out" 2>&1
+env "${COMMON_ENV[@]}" PTY_SEND_NEWLINE=1 python3 "$ROOT/test/pty-run.py" "$CTRL" beeper-stop > "$TEST_ROOT/rollback.out" 2>&1
 assert_contains "$TEST_ROOT/rollback.out" 'automatic update failed'
 [[ "$(git -C "$TEST_ROOT/local" rev-parse HEAD)" == "$local_before" ]]
 [[ "$(git -C "$TEST_ROOT/local" symbolic-ref --short HEAD)" == main ]]

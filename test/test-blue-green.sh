@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/test/bounded-wait.sh"
 TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/harness-blue-green.XXXXXX")
 trap 'rm -rf "$TEST_ROOT"' EXIT
 mkdir -p "$TEST_ROOT/config" "$TEST_ROOT/mock-bin" "$TEST_ROOT/sessions"
@@ -152,8 +153,8 @@ refreshed_mtime=$(heartbeat_mtime "$heartbeat")
 ((refreshed_mtime > initial_mtime))
 before_clean_exit=$(down_count)
 kill "$wd_parent" 2>/dev/null || true
-wait "$wd_parent" 2>/dev/null || true
-wait "$watchdog_runner"
+wait_bounded 15 "$wd_parent" 2>/dev/null || true
+wait_bounded 15 "$watchdog_runner"
 [[ ! -f "$heartbeat" ]]
 assert_eq "$(down_count)" "$((before_clean_exit + 1))"
 assert_eq "$(tail -n 1 "$MOCK_DOWN_CALLS")" harness-docker-gold

@@ -88,7 +88,7 @@ _forwarded_env_flags() {
         return 1
         ;;
     esac
-    for state_name in "${state_names[@]}"; do
+    for state_name in ${state_names[@]+"${state_names[@]}"}; do
       [[ "$name" != "$state_name" ]] || {
         _die "HARNESS_DOCKER_FORWARD_ENV: '$name' cannot be forwarded: it selects a state directory the container mounts."
         return 1

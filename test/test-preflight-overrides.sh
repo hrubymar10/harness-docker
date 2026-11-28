@@ -1,16 +1,17 @@
 #!/bin/bash
 set -euo pipefail
+exec </dev/null
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP=$(mktemp -d); LOCAL="$ROOT/config/docker-compose.local.yml"; BACKUP=""
+source "$ROOT/test/bounded-wait.sh"
+TMP=$(mktemp -d); source "$ROOT/test/fixture-root.sh"; make_fixture_root
+LOCAL="$ROOT/config/docker-compose.local.yml"
 restore() {
   if [[ -f "$TMP/lifecycle-home/.harness-docker-mcpbridge.pid" ]]; then
     kill "$(cat "$TMP/lifecycle-home/.harness-docker-mcpbridge.pid")" 2>/dev/null || true
   fi
-  if [[ -n "$BACKUP" ]]; then mv "$BACKUP" "$LOCAL"; else rm -f "$LOCAL"; fi
   rm -rf "$TMP"
 }
 trap restore EXIT
-if [[ -f "$LOCAL" ]]; then BACKUP="$TMP/local.bak"; mv "$LOCAL" "$BACKUP"; fi
 mkdir -p "$TMP/bin" "$TMP/tmp"
 cat > "$TMP/bin/docker" <<'EOF'
 #!/bin/bash
@@ -248,7 +249,7 @@ chmod +x "$life_root/mcpbridge/mcpbridge"
 absent_mcp_pid=$!
 printf '%s\n' "$absent_mcp_pid" > "$mcp_pid_file"
 env "${life_common[@]}" "$life_root/bin/harness-docker-ctrl" start > "$TMP/mcp-absent.out"
-wait "$absent_mcp_pid" || true
+wait_bounded 15 "$absent_mcp_pid" || true
 wait_for_stop_count 1
 [[ ! -f "$mcp_pid_file" ]] && ! kill -0 "$absent_mcp_pid" 2>/dev/null
 

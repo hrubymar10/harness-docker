@@ -301,13 +301,57 @@ _stop_daemon_if_idle() {
   return 0
 }
 
+# Whether any generation holds a heartbeat for this session that is younger
+# than the stale limit. Heartbeats live in the checkout, which the container
+# mounts at the same path, so they show sessions started by a launcher in
+# another process namespace (one running inside the sandbox) that pgrep on
+# this side cannot see.
+_session_heartbeat_file_fresh() {
+  local heartbeat="$1" now="$2" mtime
+  mtime=$(stat -f '%m' "$heartbeat" 2>/dev/null) || mtime=""
+  if [[ ! "$mtime" =~ ^[0-9]+$ ]]; then
+    mtime=$(stat -c '%Y' "$heartbeat" 2>/dev/null) || return 0
+  fi
+  [[ "$mtime" =~ ^[0-9]+$ ]] || return 0
+  if [ $((now - mtime)) -lt "${_SESSION_HEARTBEAT_STALE_AFTER_SECONDS:-60}" ]; then
+    echo fresh
+  fi
+}
+
+_session_heartbeat_fresh() {
+  local session_id="$1" heartbeat now fresh
+  [ -n "${_GENERATIONS_DIR:-}" ] && [ -d "$_GENERATIONS_DIR" ] || return 1
+  now=$(date +%s)
+  # find, not a glob: this file is also sourced by zsh, where a glob without a
+  # match is an error.
+  # The answer is the loop's output, not the pipeline's status, so pipefail in
+  # the caller cannot turn a fresh heartbeat into a stale one.
+  fresh=$(find "$_GENERATIONS_DIR" -mindepth 2 -maxdepth 2 -name "$session_id.hb" 2>/dev/null \
+    | while IFS= read -r heartbeat; do
+        _session_heartbeat_file_fresh "$heartbeat" "$now"
+      done) || true
+  [ -n "$fresh" ]
+}
+
+# Whether a session's host side is gone: no host process carries its session
+# variable and it has no live heartbeat.
+# Usage: _session_is_stale <harness> <session_id>
+_session_is_stale() {
+  local session_env
+  session_env=$(printf '%s_SESSION_ID' "$1" | tr '[:lower:]' '[:upper:]')
+  pgrep -f "$session_env=$2" >/dev/null 2>&1 && return 1
+  _session_heartbeat_fresh "$2" && return 1
+  return 0
+}
+
 # Sweep sessions whose host side is gone. Every session writes
 # <session-dir>/<harness>-session-<id>.pid inside the container, and every live host
 # client is a `docker exec` process carrying <HARNESS>_SESSION_ID=<id> on its
 # command line — a pidfile without a matching host process is an orphan whose
-# watchdog never fired.
+# watchdog never fired. A session with a live heartbeat is never reaped: its
+# launcher may run where pgrep cannot see it.
 reap_stale_sessions() {
-  local container="$1" user pidfiles pidfile filename session_harness session_id session_env session_pid_dir
+  local container="$1" user pidfiles pidfile filename session_harness session_id session_pid_dir
   # Host-only: inside the container pgrep cannot see the host clients (the
   # session id is env there, not argv), so every session would look stale.
   if [ -f /.dockerenv ]; then
@@ -325,8 +369,7 @@ reap_stale_sessions() {
     session_harness="${filename%%-session-*}"
     session_id="${filename#*-session-}"
     session_id="${session_id%.pid}"
-    session_env=$(printf '%s_SESSION_ID' "$session_harness" | tr '[:lower:]' '[:upper:]')
-    pgrep -f "$session_env=$session_id" >/dev/null 2>&1 && continue
+    _session_is_stale "$session_harness" "$session_id" || continue
     _session_debug_log "reap_stale_session harness=$session_harness session_id=$session_id"
     docker exec "$container" sh -c '
       f="$1"

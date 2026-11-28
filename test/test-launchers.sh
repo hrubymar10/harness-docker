@@ -1,17 +1,17 @@
 #!/bin/bash
 set -euo pipefail
+exec </dev/null
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP=$(mktemp -d); POINTER="$ROOT/config/.current-generation"; POINTER_BACKUP=""
-ENV_FILE="$ROOT/config/.env"; ENV_BACKUP=""
+TEST_CODE_ROOT="$ROOT"
+source "$ROOT/test/bounded-wait.sh"
+TMP=$(mktemp -d); source "$ROOT/test/fixture-root.sh"; make_fixture_root
+POINTER="$ROOT/config/.current-generation"
+ENV_FILE="$ROOT/config/.env"
 restore() {
-  if [[ -n "$POINTER_BACKUP" ]]; then cp "$POINTER_BACKUP" "$POINTER"; else rm -f "$POINTER"; fi
-  if [[ -n "$ENV_BACKUP" ]]; then mv "$ENV_BACKUP" "$ENV_FILE"; else rm -f "$ENV_FILE"; fi
   ps -eo pid=,command= 2>/dev/null | awk -v mock="$TMP/bin/socat" '$3 == mock {print $1}' | xargs kill 2>/dev/null || true
   rm -rf "$TMP"
 }
 trap restore EXIT
-if [[ -f "$POINTER" ]]; then POINTER_BACKUP="$TMP/current-generation.bak"; cp "$POINTER" "$POINTER_BACKUP"; fi
-if [[ -f "$ENV_FILE" ]]; then ENV_BACKUP="$TMP/env.bak"; mv "$ENV_FILE" "$ENV_BACKUP"; fi
 mkdir -p "$TMP/bin" "$TMP/work/project"; printf 'manual\n' > "$POINTER"
 cat > "$TMP/bin/docker" <<'EOF'
 #!/bin/bash
@@ -279,7 +279,7 @@ relay_pid=$(cat "$PID_FILE")
 
 # Launchers racing on a dead relay: only the spawn that holds the port records itself.
 kill "$relay_pid"; wait_for '! kill -0 "$relay_pid" 2>/dev/null'
-launch >/dev/null & first=$!; launch >/dev/null & second=$!; wait "$first" "$second"
+launch >/dev/null & first=$!; launch >/dev/null & second=$!; wait_bounded 15 "$first"; wait_bounded 15 "$second"
 wait_for '[[ "$(socat_lines)" == 5 ]]'
 wait_for '[[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null'
 sleep 0.5; [[ "$(socat_lines)" == 5 ]]
@@ -312,12 +312,8 @@ if (cd "$TMP/work/project"; "$ROOT/bin/codex-docker" --version > "$TMP/reject.ou
 grep -Fq 'is not mounted' "$TMP/reject.out"
 MOUNT="$TMP/work"
 
-cat > "$TMP/pty_run.py" <<'PY'
-import os,pty,sys
-raise SystemExit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))
-PY
 : > "$LOG"
-(cd "$TMP/work/project"; printf '' | python3 "$TMP/pty_run.py" "$ROOT/bin/codex-docker" --version >/dev/null)
+(cd "$TMP/work/project"; python3 "$TEST_CODE_ROOT/test/pty-run.py" "$ROOT/bin/codex-docker" --version >/dev/null)
 grep -q 'exec -i -t ' "$LOG"
 grep -q 'cid-pinned codex-session' "$LOG"
 echo 'shared launchers: ok'

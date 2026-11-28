@@ -38,19 +38,48 @@ HARNESS_PID=""
 
 # True while a process other than this shell is left in its process group,
 # which `docker exec` made its own. A zombie no longer runs anything. Called
-# from cleanup only.
+# from cleanup only. The container has /proc; a host without it (a test on a
+# macOS host) falls back to ps, and to the harness process alone when even
+# ps cannot report process groups.
 # shellcheck disable=SC2329
 session_running() {
-    # Without /proc (a test on a macOS host), only the harness is checked.
-    [ -d /proc/self ] || { [ -n "$HARNESS_PID" ] && kill -0 "$HARNESS_PID" 2>/dev/null; return; }
-    for stat in /proc/[0-9]*/stat; do
-        [ "$stat" = "/proc/$$/stat" ] && continue
-        read -r line 2>/dev/null < "$stat" || continue
-        # After the command name: state, parent, process group.
-        # shellcheck disable=SC2086
-        set -- ${line##*) }
-        [ "$3" = "$$" ] && [ "$1" != Z ] && return 0
-    done
+    if [ -d /proc/self ]; then
+        for stat in /proc/[0-9]*/stat; do
+            [ "$stat" = "/proc/$$/stat" ] && continue
+            read -r line 2>/dev/null < "$stat" || continue
+            # After the command name: state, parent, process group.
+            # shellcheck disable=SC2086
+            set -- ${line##*) }
+            [ "$3" = "$$" ] && [ "$1" != Z ] && return 0
+        done
+        return 1
+    fi
+    # No /proc: list every process with its group and state, and wait for the
+    # lister to exit before the list is judged. busybox ps (the container
+    # image) is not asked for these columns because it may lack them; it
+    # always has /proc, so it never reaches this branch. The lister runs as a
+    # child of this shell, inside this process group: one still running would
+    # report itself as a live member and make every wait here run the full
+    # 2 s, so it must be gone first. If ps cannot list, only the harness is
+    # checked.
+    if [ -z "$PS_LIST_FILE" ]; then
+        [ -n "$HARNESS_PID" ] && kill -0 "$HARNESS_PID" 2>/dev/null
+        return
+    fi
+    ps -A -o pid=,pgid=,stat= > "$PS_LIST_FILE" 2>/dev/null &
+    ps_pid=$!
+    wait "$ps_pid" || {
+        [ -n "$HARNESS_PID" ] && kill -0 "$HARNESS_PID" 2>/dev/null
+        return
+    }
+    # The lister records itself; it is skipped together with this shell.
+    while IFS=' ' read -r pid pgid state; do
+        [ "$pid" = "$$" ] && continue
+        [ "$pid" = "$ps_pid" ] && continue
+        [ "$pgid" = "$$" ] || continue
+        case "$state" in Z*) continue ;; esac
+        return 0
+    done < "$PS_LIST_FILE"
     return 1
 }
 
@@ -62,11 +91,16 @@ cleanup() {
     trap '' HUP TERM INT EXIT
     [ -n "$PID_FILE" ] && rm -f "$PID_FILE"
     kill -TERM 0 2>/dev/null
+    # File for the ps fallback of session_running, which is the only caller.
+    # Without it the lister would have to run in a subshell, and a subshell
+    # lives in this process group.
+    PS_LIST_FILE=$(mktemp "${TMPDIR:-/tmp}/harness-session-ps.XXXXXX") 2>/dev/null || PS_LIST_FILE=""
     ticks=20
     while [ "$ticks" -gt 0 ] && session_running; do
         sleep 0.1
         ticks=$((ticks - 1))
     done
+    [ -n "$PS_LIST_FILE" ] && rm -f "$PS_LIST_FILE"
     kill -KILL 0 2>/dev/null
 }
 

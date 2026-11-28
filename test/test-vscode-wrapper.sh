@@ -1,10 +1,11 @@
 #!/bin/bash
 set -euo pipefail
+exec </dev/null
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP=$(mktemp -d); POINTER="$ROOT/config/.current-generation"; POINTER_BACKUP=""
-restore() { if [[ -n "$POINTER_BACKUP" ]]; then cp "$POINTER_BACKUP" "$POINTER"; else rm -f "$POINTER"; fi; rm -rf "$TMP"; }
+TMP=$(mktemp -d); source "$ROOT/test/fixture-root.sh"; make_fixture_root
+POINTER="$ROOT/config/.current-generation"
+restore() { rm -rf "$TMP"; }
 trap restore EXIT
-if [[ -f "$POINTER" ]]; then POINTER_BACKUP="$TMP/current-generation.bak"; cp "$POINTER" "$POINTER_BACKUP"; fi
 mkdir -p "$TMP/bin"
 for harness in codex pi vibe opencode; do
   cp "$ROOT/bin/$harness-docker-vscode-wrapper" "$TMP/bin/"

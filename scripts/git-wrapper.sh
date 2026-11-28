@@ -118,7 +118,10 @@ should_block_push() {
 
   __gw_is_branch_exempt_destination "${positionals[0]}" && return 1
 
-  local refspecs=("${positionals[@]:1}")
+  # Under `set -u`, bash before 4.4 treats an expansion of an empty array as
+  # an unbound variable, so every possibly-empty `[@]` expansion uses the
+  # `${arr[@]+"${arr[@]}"}` idiom below.
+  local refspecs=(${positionals[@]+"${positionals[@]:1}"})
 
   # `git push <remote>` with no refspec pushes the current branch. Block
   # iff HEAD points at a protected ref.
@@ -131,7 +134,7 @@ should_block_push() {
   fi
 
   local refspec stripped dst norm
-  for refspec in "${refspecs[@]}"; do
+  for refspec in ${refspecs[@]+"${refspecs[@]}"}; do
     # Drop the leading `+` force marker so `+HEAD:refs/heads/main` is parsed
     # as `HEAD:refs/heads/main`.
     stripped="${refspec#+}"
@@ -186,9 +189,9 @@ should_block_tag_push() {
     return 0
   fi
 
-  local refspecs=("${positionals[@]:1}")
+  local refspecs=(${positionals[@]+"${positionals[@]:1}"})
   local refspec stripped dst
-  for refspec in "${refspecs[@]}"; do
+  for refspec in ${refspecs[@]+"${refspecs[@]}"}; do
     stripped="${refspec#+}"
     case "$stripped" in
       *:*) dst="${stripped##*:}" ;;

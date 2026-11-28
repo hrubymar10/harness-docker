@@ -59,18 +59,27 @@ vscode-wrapper: ## Print path to the VS Code wrapper binary
 
 test: ## Run host-side integration tests
 	@echo "Running tests (branch: $(GIT_BRANCH), $(GIT_SHA))..."
-	@shopt -s nullglob; tests=(test/test-*.sh); for test_file in "$${tests[@]}"; do /bin/bash "$$test_file" || { echo "FAILED: $$test_file" >&2; exit 1; }; done
-	@cd docker-filter-proxy && go test ./...
-	@cd beeper && go test ./...
-	@cd mcpbridge && go test ./...
+	@set -e; snapshot() { \
+	  if [[ -f config/.current-generation ]]; then cksum < config/.current-generation; else printf 'missing\n'; fi; \
+	}; before="$$(snapshot)"; \
+	check_state() { status=$$?; after="$$(snapshot)"; if [[ "$$before" != "$$after" ]]; then \
+	  echo 'ERROR: tests changed the live generation pointer' >&2; exit 1; fi; exit "$$status"; }; \
+	trap check_state EXIT; \
+	shopt -s nullglob; tests=(test/test-*.sh); for test_file in "$${tests[@]}"; do \
+	  /bin/bash "$$test_file" || { echo "FAILED: $$test_file" >&2; exit 1; }; \
+	done; \
+	(cd docker-filter-proxy && go test ./...); \
+	(cd beeper && go test ./...); \
+	(cd mcpbridge && go test ./...)
 
 test-verbose: ## Run tests with bash -x tracing
 	@shopt -s nullglob; tests=(test/test-*.sh); for test_file in "$${tests[@]}"; do /bin/bash -x "$$test_file" || { echo "FAILED: $$test_file" >&2; exit 1; }; done
 
 lint: ## Run shell syntax checks and shellcheck when available
-	@files=(); while IFS= read -r -d '' file; do files+=("$$file"); done < <(find bin -type f ! -name '.*' -print0; find scripts -maxdepth 1 -type f -name '*.sh' -print0); \
+	@set -e; files=(); while IFS= read -r -d '' file; do files+=("$$file"); done < <(find bin -type f ! -name '.*' -print0; find scripts -maxdepth 1 -type f -name '*.sh' -print0); \
 	if (($${#files[@]})); then \
 		bash -n "$${files[@]}"; \
+		LC_ALL=C awk -f scripts/check-case-in-substitution.awk "$${files[@]}"; \
 		if command -v shellcheck >/dev/null 2>&1; then shellcheck "$${files[@]}"; fi; \
 	fi
 
