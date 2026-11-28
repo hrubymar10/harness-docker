@@ -30,6 +30,7 @@ notifier configuration. The `make test` target checks the live pointer checksum
 before and after the suite and fails if it changes. Session heartbeats are
 excluded because live sessions can create or remove them during a test run.
 The running-container smoke check only inspects the current container.
+The launcher suite picks its mock relay ports per run and bounds every wait.
 
 The update suite uses a local bare repository and prefers an unwrapped system
 Git binary, with file transport only, prompts disabled, SSH batch mode, and a

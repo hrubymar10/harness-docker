@@ -55,7 +55,7 @@ _die() {
 # harness instead, and prints no feature. The codex probe also reads the running
 # container's configuration (see _print_codex_home), read-only.
 # Features of one harness's launcher only (HARNESS_EXTRA_FEATURES in harness.sh) follow them.
-HARNESS_DOCKER_FEATURES=(forward_env stop_on_signal run_command turn_activity)
+HARNESS_DOCKER_FEATURES=(forward_env stop_on_signal run_command turn_activity session_end_report)
 
 # HARNESS_DOCKER_FORWARD_ENV lists host variables, separated by whitespace or
 # commas, to hand to the harness for this one session. Only the names reach
@@ -190,9 +190,12 @@ if [ "$busy" = 1 ]; then echo busy; else echo idle; fi
 # starts nothing and takes no lock: no relay heal, watchdog, heartbeat or
 # `docker info`, only one read-only `docker exec` into that container, which is
 # not necessarily the current generation's. A missing or non-numeric
-# HARNESS_DOCKER_SINCE returns 2; a malformed or unknown token, an ended session
-# and a container that is not running print a message on stderr, nothing on
-# stdout, and return 1.
+# HARNESS_DOCKER_SINCE returns 2; a malformed token, a container that is not
+# running, a failed `docker exec` and any answer other than the ones above
+# print a message on stderr, nothing on stdout, and return 1. With
+# session_end_report, a container that answers that the session has no pidfile
+# (with or without a cancel marker) and is not being started by a local
+# `docker exec` or kept by a fresh heartbeat prints `ended` and returns 0.
 # shellcheck disable=SC2031
 _probe_exec_session() {
   local token="$1" container_id session_id answer status=0
@@ -208,22 +211,182 @@ _probe_exec_session() {
   session_id="${BASH_REMATCH[2]}"
   # shellcheck source=bin/lib/session-cleanup.sh
   source "$_LAUNCH_LIB_DIR/session-cleanup.sh"
+  # shellcheck source=bin/lib/generations.sh
+  source "$_LAUNCH_LIB_DIR/generations.sh"
   _load_harness_env
-  # The snippet reads the number in base 10: a leading zero would make it octal.
   answer=$(docker exec "$container_id" sh -c "$_PROBE_SNIPPET" sh \
     "$(_session_pidfile "$session_id")" "$((10#$HARNESS_DOCKER_SINCE))" 2>/dev/null) || status=$?
-  # No pidfile and no cancel marker: the session is starting if the launcher's
-  # `docker exec` for it is still running here (its command line carries the
-  # session variable), and over otherwise.
-  if ((status == 3)) && pgrep -f "$HARNESS_SESSION_ENV=$session_id" >/dev/null 2>&1; then
-    echo starting
-    return 0
+  # The session is not there. A launcher whose `docker exec` is still starting
+  # it is on this host (its command line carries the session variable), and a
+  # launcher in another process namespace still has a fresh heartbeat: both
+  # mean the session may come up, so the answer is `starting`. Otherwise the
+  # session has ended without ever being busy or is cancelled before its start.
+  if ((status == 3 || status == 4)); then
+    if pgrep -f "$HARNESS_SESSION_ENV=$session_id" >/dev/null 2>&1; then
+      echo starting
+      return 0
+    fi
+    if _session_heartbeat_fresh "$session_id"; then
+      echo starting
+      return 0
+    fi
+    # Nothing on this host explains the missing pidfile, but a delayed wrapper
+    # (its docker client exited early) could still start. Like the end
+    # verification, write the cancel marker and look again: `ended` only if the
+    # pidfile is still absent, so a late start cancels itself. A pidfile that
+    # has appeared meanwhile is probed again below.
+    if ((status == 3)); then
+      local verified verify_status=0
+      verified=$(docker exec -u "${HARNESS_DOCKER_USER:-${HOST_USER:-$(whoami)}}" "$container_id" sh -c "$_SESSION_END_VERIFY_SNIPPET" sh \
+        "$(_session_pidfile "$session_id")" 2>/dev/null) || verify_status=$?
+      if ((verify_status == 0)) && [[ "$verified" == gone ]]; then
+        echo ended
+        return 0
+      fi
+      if ((verify_status == 0)) && [[ "$verified" == present ]]; then
+        status=0
+        answer=$(docker exec "$container_id" sh -c "$_PROBE_SNIPPET" sh \
+          "$(_session_pidfile "$session_id")" "$((10#$HARNESS_DOCKER_SINCE))" 2>/dev/null) || status=$?
+      else
+        status=1
+      fi
+    else
+      echo ended
+      return 0
+    fi
   fi
   if ((status != 0)) || [[ "$answer" != busy && "$answer" != idle ]]; then
     echo "Error: HARNESS_DOCKER_PROBE: no running session for this token." >&2
     return 1
   fi
   printf '%s\n' "$answer"
+}
+
+# Whether fd $1 of this process was opened for writing. `: >&fd` and
+# `[ -w /dev/fd/N ]` cannot tell: neither looks at the open mode, and a
+# read-only fd passes both. The mode comes from /proc/self/fdinfo on Linux and
+# from lsof on macOS; where neither exists the fd is accepted, and a write to a
+# read-only fd later fails without effect (the report is best-effort).
+_fd_writable() {
+  local fd="$1" line flags="" access=""
+  if [[ -r "/proc/self/fdinfo/$fd" ]]; then
+    while IFS= read -r line; do
+      case "$line" in flags:*) flags="${line#flags:}"; flags="${flags//[[:space:]]/}"; break ;; esac
+    done < "/proc/self/fdinfo/$fd"
+    [[ "$flags" =~ ^[0-7]+$ ]] || return 0
+    (( ($((8#$flags)) & 3) != 0 ))
+    return
+  fi
+  if command -v lsof >/dev/null 2>&1; then
+    access=$(lsof -a -p "$$" -d "$fd" -Fa 2>/dev/null | sed -n 's/^a//p' | head -n 1)
+    [[ "$access" != r ]]
+    return
+  fi
+  return 0
+}
+
+# Whether fds $1 and $2 of this process are the same open file, terminal or
+# pipe. `-ef` on /dev/fd compares device and inode, which also tells pipes apart
+# on Linux. Where /proc does not exist (macOS), a pipe may not be comparable
+# that way, so the identity columns lsof prints for both fds are compared too:
+# a dup of an fd prints the same ones. Untested on macOS; it only ever refuses
+# on a match.
+_fd_same_file() {
+  local one="$1" two="$2" a b
+  [[ "/dev/fd/$one" -ef "/dev/fd/$two" ]] && return 0
+  [[ -d /proc/self/fd ]] && return 1
+  command -v lsof >/dev/null 2>&1 || return 1
+  a=$(lsof -a -p "$$" -d "$one" -Fdin 2>/dev/null | grep -v '^[pf]') || return 1
+  b=$(lsof -a -p "$$" -d "$two" -Fdin 2>/dev/null | grep -v '^[pf]') || return 1
+  [[ -n "$a" && "$a" == "$b" ]]
+}
+
+# Validates HARNESS_DOCKER_SESSION_END_FD for session_end_report: an integer
+# of 3 or more that is open for writing in this process. Anything else is
+# refused before Docker is involved. Exports the value so the session cleanup
+# helpers can close the fd in the children they start.
+_validate_session_end_fd() {
+  [[ -n "${HARNESS_DOCKER_SESSION_END_FD+x}" ]] || return 0
+  if [[ ! "${HARNESS_DOCKER_SESSION_END_FD}" =~ ^[0-9]{1,3}$ ]] || ((10#$HARNESS_DOCKER_SESSION_END_FD < 3)); then
+    _die "HARNESS_DOCKER_SESSION_END_FD must be an integer of 3 or more." || true
+    return 2
+  fi
+  # /dev/fd/N exists only for an open fd. The redirection test below is not
+  # enough on its own: bash 3.2 on macOS accepts a redirection to a closed fd,
+  # and a report line would then land on whatever file takes that number.
+  if [[ ! -e "/dev/fd/$((10#$HARNESS_DOCKER_SESSION_END_FD))" ]] \
+    || ! { : >&"$HARNESS_DOCKER_SESSION_END_FD"; } 2>/dev/null || ! _fd_writable "$((10#$HARNESS_DOCKER_SESSION_END_FD))"; then
+    _die "HARNESS_DOCKER_SESSION_END_FD=$HARNESS_DOCKER_SESSION_END_FD is not open for writing." || true
+    return 2
+  fi
+  # The line must never reach stdout or stderr, which the harness shares: an fd
+  # that is the same file, terminal or pipe as either is refused. Only a
+  # positive match refuses; an fd that cannot be compared is accepted.
+  local fd=$((10#$HARNESS_DOCKER_SESSION_END_FD)) other
+  for other in 1 2; do
+    if _fd_same_file "$fd" "$other"; then
+      _die "HARNESS_DOCKER_SESSION_END_FD=$fd is the same file as standard output or error." || true
+      return 2
+    fi
+  done
+  export HARNESS_DOCKER_SESSION_END_FD
+}
+
+# Runs inside the container for session_end_report: prints `gone` when the
+# session's pidfile is absent and `present` when it is still there. A launcher
+# whose session ended by itself runs this once, before its cleanup, so a
+# report of the end comes from the container and not from the exit code.
+# The docker client can exit before the wrapper has written its pidfile (a lost
+# connection), so the snippet first writes the session's cancel marker, as
+# stop_session_now does, and only then looks for the pidfile: a wrapper that
+# starts late finds the marker and exits 143 before it runs the harness. When
+# the pidfile is there, the marker is removed again. For a session that never
+# started, or already ended, the marker may remain; it is harmless.
+# Usage: sh -c <snippet> sh <pidfile>
+# shellcheck disable=SC2016
+_SESSION_END_VERIFY_SNIPPET='
+# session_end_verify: gone when the session pidfile is absent
+f="$1"; cancel="${1%.pid}.cancelled"
+mkdir -p "${1%/*}" && : > "$cancel" || exit 1
+if [ -f "$f" ]; then rm -f "$cancel"; echo present; else echo gone; fi
+'
+
+# Prints the one session-end line for session_end_report, at most once per
+# launch, with the same token the HARNESS_DOCKER_EXEC_ID line printed. It goes
+# to the fd HARNESS_DOCKER_SESSION_END_FD names and never to stderr: the
+# harness shares the launcher's stderr and knows its own token, so a line
+# there could end a live session. Like _end_signalled_session it uses
+# harness_main's variables.
+# shellcheck disable=SC2031
+_report_session_end() {
+  [[ -z "$session_end_reported" ]] || return 0
+  [[ -n "$report_fd" ]] || return 0
+  session_end_reported=1
+  # A consumer that closed its end must not hurt the launch. The write runs in
+  # a subshell that ignores SIGPIPE and whose own stdout and stderr are the
+  # report fd and /dev/null: with the usual `printf >&fd` the unwritten line can
+  # stay in the stdio buffer after a failed write on macOS and be flushed later
+  # to the real stdout, where the harness would see it.
+  ( trap '' PIPE; exec 2>/dev/null; exec 1>&"$report_fd"; printf 'HARNESS_DOCKER_SESSION_END=%s:%s %s\n' "$container_id" "$session_id" "$1" ) || true
+  return 0
+}
+
+# For session_end_report after a natural exit: one `docker exec` asks the
+# container whether the session's pidfile is gone. Only a successful exec that
+# answers `gone` reports the end as exited; a Docker error, an unexpected
+# answer, or a pidfile that is still there reports nothing. Like
+# _end_signalled_session it uses harness_main's variables.
+# shellcheck disable=SC2031
+_verify_natural_session_end() {
+  local answer status=0
+  # Without a report fd there is nothing to report, so nothing is verified.
+  [[ -n "$report_fd" ]] || return 0
+  answer=$(_container_exec exec -u "$docker_user" "$container_id" sh -c "$_SESSION_END_VERIFY_SNIPPET" sh \
+    "$(_session_pidfile "$session_id")" 2>/dev/null) || status=$?
+  if ((status == 0)) && [[ "$answer" == gone ]]; then
+    _report_session_end exited
+  fi
+  return 0
 }
 
 # Whether a path has a `..` component.
@@ -265,7 +428,10 @@ _launcher_signalled() {
 # Ends the session of a signalled launcher and exits with 128 plus the signal
 # number, but only when the stop is confirmed: stop_session_now reports that the
 # session stopped, was killed and is gone, or was cancelled before it started.
-# When no attempt confirms it, the launcher exits 125 instead, so a supervisor
+# A confirmed stop reports session_end_report at once, before the launcher
+# waits for its client and cleans up. The HUP grace it gives the session is
+# HARNESS_DOCKER_STOP_GRACE seconds. When no attempt confirms it, the launcher
+# exits 125 instead, so a supervisor
 # knows the process may still run; the watchdog and the heartbeat are left in
 # place then, because the watchdog is what ends it later. Like the handler, it
 # uses harness_main's variables.
@@ -275,12 +441,19 @@ _end_signalled_session() {
   # Only a failed `docker exec` is retried; a session that has not started yet
   # is cancelled by the first attempt.
   for _ in 1 2 3; do
-    if stop_session_now "$container_id" "$session_id" "$docker_user" 5; then
+    if stop_session_now "$container_id" "$session_id" "$docker_user" "$stop_grace"; then
       confirmed=true
       break
     fi
     sleep 0.25
   done
+  if $confirmed; then
+    case "$_stop_session_now_result" in
+      cancelled_before_start) _report_session_end cancelled ;;
+      stopped*) _report_session_end stopped ;;
+      killed*) _report_session_end killed ;;
+    esac
+  fi
   # The client exits once its session is gone. Give it a second to do so, so that
   # an interactive one restores the terminal, before it is stopped.
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -303,6 +476,8 @@ harness_main() {
   local script_path derived_harness container_id generation status workdir mounts mounted source_path
   local docker_user session_id exit_code launch_flags_variable launch_flags_was_set
   local launch_flags_host_value relay_port exec_pid received_signal
+  local stop_grace session_end_reported report_fd
+  local end_fd_was_set end_fd_value grace_was_set grace_value
   local command_mode="" command_cwd command_marker command_workdir exec_dir
   local -a command_env terminal_env
   local -a docker_flags launch_flags forward_env_flags
@@ -343,10 +518,16 @@ harness_main() {
   launch_flags_variable="$(printf '%s' "$HARNESS" | tr '[:lower:]' '[:upper:]')_LAUNCH_FLAGS"
   launch_flags_was_set="${!launch_flags_variable+x}"
   launch_flags_host_value="${!launch_flags_variable-}"
+  # These two come from the caller only: a config/.env line must not set the
+  # report fd or the stop grace, so they are put back after the file is read.
+  end_fd_was_set="${HARNESS_DOCKER_SESSION_END_FD+x}"; end_fd_value="${HARNESS_DOCKER_SESSION_END_FD-}"
+  grace_was_set="${HARNESS_DOCKER_STOP_GRACE+x}"; grace_value="${HARNESS_DOCKER_STOP_GRACE-}"
   _load_harness_env
   if [[ -n "$launch_flags_was_set" ]]; then
     export "$launch_flags_variable=$launch_flags_host_value"
   fi
+  if [[ -n "$end_fd_was_set" ]]; then export HARNESS_DOCKER_SESSION_END_FD="$end_fd_value"; else unset HARNESS_DOCKER_SESSION_END_FD; fi
+  if [[ -n "$grace_was_set" ]]; then export HARNESS_DOCKER_STOP_GRACE="$grace_value"; else unset HARNESS_DOCKER_STOP_GRACE; fi
   if [[ -n "$command_mode" ]]; then
     # A command gets the session variables and nothing else.
     forward_env_flags=()
@@ -354,6 +535,42 @@ harness_main() {
   else
     _apply_launch_flags_override
     _forwarded_env_flags || return 1
+  fi
+  # The signal path's HUP grace, in seconds. Unset means the default; any set
+  # value that is not an integer from 1 to 60 is refused before anything starts.
+  stop_grace="5"
+  session_end_reported=
+  if [[ -n "${HARNESS_DOCKER_STOP_GRACE+x}" ]]; then
+    stop_grace="$HARNESS_DOCKER_STOP_GRACE"
+  fi
+  if [[ ! "$stop_grace" =~ ^[0-9]{1,2}$ ]] || ((10#$stop_grace < 1 || 10#$stop_grace > 60)); then
+    _die "HARNESS_DOCKER_STOP_GRACE must be an integer from 1 to 60."
+    return 1
+  fi
+  stop_grace=$((10#$stop_grace))
+  # session_end_report writes to this fd, or not at all when it is unset. An
+  # invalid or closed one is refused before anything starts.
+  report_fd=
+  _validate_session_end_fd || return $?
+  report_fd="${HARNESS_DOCKER_SESSION_END_FD:-}"
+  # The launcher keeps a copy of its input on fd 5, so a report fd of 5 moves to
+  # a free single-digit one; any other number is used as given.
+  if [[ -n "$report_fd" ]]; then
+    report_fd=$((10#$report_fd))
+    if ((report_fd == 5)); then
+      local candidate moved=
+      for candidate in 9 8 7 6; do
+        if [[ ! -e "/dev/fd/$candidate" ]]; then
+          eval "exec $candidate>&5"
+          exec 5>&-
+          report_fd=$candidate
+          moved=1
+          break
+        fi
+      done
+      [[ -n "$moved" ]] || { _die "HARNESS_DOCKER_SESSION_END_FD=5: no free file descriptor to move it to."; return 2; }
+    fi
+    export HARNESS_DOCKER_SESSION_END_FD="$report_fd"
   fi
 
   docker info >/dev/null 2>&1 || {
@@ -396,18 +613,19 @@ harness_main() {
     return 1
   fi
 
+  docker_user="${HARNESS_DOCKER_USER:-${HOST_USER:-$(whoami)}}"
+  # shellcheck source=bin/lib/session-cleanup.sh
+  source "$_LAUNCH_LIB_DIR/session-cleanup.sh"
   # A container still on an image from before command runs has a wrapper that
   # ignores the command and would start the harness instead, so a supervisor
   # would take a harness session for its command. Refuse, and start nothing.
-  if [[ -n "$command_mode" ]] && ! docker exec "$container_id" sh -c \
+  # shellcheck disable=SC2016
+  if [[ -n "$command_mode" ]] && ! _container_exec exec "$container_id" sh -c \
     'grep -q HARNESS_DOCKER_RUN_COMMAND "$(command -v "$1")"' sh "$HARNESS_SESSION_WRAPPER" >/dev/null 2>&1; then
     _die "the harness container's session wrapper cannot run commands: rebuild it with bin/harness-docker-ctrl rebuild." || true
     return 126
   fi
 
-  docker_user="${HARNESS_DOCKER_USER:-${HOST_USER:-$(whoami)}}"
-  # shellcheck source=bin/lib/session-cleanup.sh
-  source "$_LAUNCH_LIB_DIR/session-cleanup.sh"
   reap_stale_sessions "$container_id" "$docker_user"
 
   session_id="$$-$RANDOM-$(date +%s)"
@@ -462,7 +680,7 @@ harness_main() {
   fi
   set +e
   if [[ -n "$command_mode" ]]; then exec 5</dev/null; else exec 5<&0; fi
-  docker exec ${docker_flags[@]+"${docker_flags[@]}"} \
+  _container_exec_bg exec ${docker_flags[@]+"${docker_flags[@]}"} \
     ${terminal_env[@]+"${terminal_env[@]}"} \
     ${forward_env_flags[@]+"${forward_env_flags[@]}"} \
     ${command_env[@]+"${command_env[@]}"} \
@@ -479,6 +697,10 @@ harness_main() {
   # The session ended by itself: a signal during the cleanup below is only recorded.
   exec_pid=
   set -e
+
+  # session_end_report: one `docker exec` verifies in the container that the
+  # session is gone, before the cleanup below runs.
+  _verify_natural_session_end
 
   run_session_cleanup "$container_id" "$session_id" "$generation" "$docker_user"
   trap - TERM INT HUP

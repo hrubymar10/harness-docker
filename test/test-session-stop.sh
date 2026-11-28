@@ -7,6 +7,7 @@ set -euo pipefail
 exec </dev/null
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/test/bounded-wait.sh"
+SOURCE_ROOT="$ROOT"
 TMP=$(mktemp -d); source "$ROOT/test/fixture-root.sh"; make_fixture_root
 POINTER="$ROOT/config/.current-generation"
 ENV_FILE="$ROOT/config/.env"
@@ -46,6 +47,17 @@ case "$1" in
       esac
     done
     shift
+    # The session end report pipe or file must not reach a docker exec child on
+    # any fd number (bash 3.2 can leave a saved copy of a closed fd on a higher
+    # one): no open fd of this process may be the same file as a report target.
+    if [[ -n "${FD_LOG:-}" && -n "${HARNESS_DOCKER_SESSION_END_FD:-}" ]]; then
+      for target in "${MOUNT%/work}/report3" "${MOUNT%/work}/rpipe"; do
+        [[ -e "$target" ]] || continue
+        for open_fd in /dev/fd/*; do
+          [[ "$open_fd" -ef "$target" ]] && echo "report fd open in docker exec as $open_fd: $*" >> "$FD_LOG"
+        done
+      done
+    fi
     # A failing stop exec: the container cannot be reached to end the session.
     [[ "${MOCK_FAIL_STOP:-}" != 1 || "$*" != *.cancelled* ]] || exit 1
     if [[ "$1" == *-session ]]; then
@@ -59,6 +71,8 @@ case "$1" in
       done
       (sleep "${SESSION_START_DELAY:-0}"; cd "$wdir"; exec env -i "${base[@]}" "${envs[@]}" "${lead[@]}" "$SESSION_BIN/$1" "${@:2}") <&0 &
       session=$!
+      # A client that exits while the session is still starting, as on a lost connection.
+      [[ "${MOCK_CLIENT_EARLY_EXIT:-}" != 1 ]] || exit 0
       # Bash reports a killed job on stderr; the session's own stderr is kept.
       exec 2>/dev/null
       (sleep 15; kill -KILL "$session" 2>/dev/null || true) 4>&- 6>&- & timeout_pid=$!
@@ -66,11 +80,22 @@ case "$1" in
       status=$?
       kill "$timeout_pid" 2>/dev/null || true
       wait "$timeout_pid" 2>/dev/null || true
+      # A wrapper that is gone while its pidfile is still there, for the
+      # session end report: the container answer is then not `gone`.
+      if [[ "${MOCK_KEEP_PIDFILE:-}" == 1 ]]; then
+        for e in "${envs[@]}"; do
+          [[ "$e" == *_SESSION_ID=* ]] && sid="${e#*_SESSION_ID=}"
+        done
+        [[ -n "${sid:-}" ]] || exit "$status"
+        printf '99999\n' > "$HARNESS_DOCKER_SESSION_PID_DIR/${1%-session}-session-$sid.pid"
+      fi
       exit "$status"
     fi
     [[ "${MOCK_EXEC_FAIL:-}" != 1 ]] || exit 1
     # The container's wrapper from before command runs does not mention the variable.
     [[ "${MOCK_OLD_WRAPPER:-}" != 1 || "$*" != *'grep -q HARNESS_DOCKER_RUN_COMMAND'* ]] || exit 1
+    # Cleanup is slow, to show what a supervisor sees while it runs.
+    [[ "${MOCK_CLEANUP_DELAY:-0}" == 0 || "$*" != *pidfile_missing* ]] || sleep "$MOCK_CLEANUP_DELAY"
     exec env "${envs[@]}" "$@"
     ;;
   *) exit 2 ;;
@@ -83,6 +108,12 @@ cat > "$TMP/bin/claude" <<'EOF'
 #!/bin/bash
 [[ "${1:-}" == daemon ]] && exit 0
 [[ "${IGNORE_TERM:-0}" == 1 ]] && trap '' TERM
+# A harness that forges a session end line on its own output, which shares the
+# launcher's stderr and stdout.
+if [[ "${FORGE_END:-0}" == 1 ]]; then
+  echo "HARNESS_DOCKER_SESSION_END=cid-pinned:0-forged exited" >&2
+  echo "HARNESS_DOCKER_SESSION_END=cid-pinned:0-forged exited"
+fi
 if [[ -n "${HELPER_DONE:-}" ]]; then
   bash -c 'trap "sleep 0.5; : > \"$1\"; exit 0" TERM; while :; do sleep 0.1; done' sh "$HELPER_DONE" &
 fi
@@ -98,13 +129,80 @@ done
 EOF
 chmod +x "$TMP/bin/docker" "$TMP/bin/claude"
 export PATH="$TMP/bin:$TMP/session-bin:$PATH" MOUNT="$TMP/work" SESSION_BIN="$TMP/session-bin" HARNESS_DOCKER_SKIP_UPDATE_CHECK=1 \
-  HARNESS_DOCKER_USER=tester HARNESS_DOCKER_SESSION_PID_DIR="$TMP/pids" HARNESS_DOCKER_SESSION_DEBUG_LOG="$TMP/debug.log"
+  HARNESS_DOCKER_USER=tester HARNESS_DOCKER_SESSION_PID_DIR="$TMP/pids" HARNESS_DOCKER_SESSION_DEBUG_LOG="$TMP/debug.log" \
+  FD_LOG="$TMP/fd.log"
+: > "$FD_LOG"
 unset SSH_AUTH_SOCK
 
 # A zombie counts as gone: it runs nothing and only waits for its parent.
 running() { local state; state=$(ps -o stat= -p "$1" 2>/dev/null) || return 1; [[ -n "$state" && "$state" != Z* ]]; }
 wait_for() { local i; for ((i = 0; i < 100; i++)); do eval "$1" && return 0; sleep 0.1; done; echo "timed out waiting for: $1" >&2; return 1; }
 session_pidfile() { set -- "$TMP"/pids/claude-session-*.pid; [[ -f "$1" ]] && printf '%s' "$1"; }
+# An unconfirmed stop (exit 125) leaves its watchdog polling a dead parent and
+# retrying its cleanup for seconds; end it, so its cleanup attempts stay out of
+# the docker log of the sections that follow. Only the watchdogs of sessions
+# this test started are touched: their pidfiles are in the shared /tmp next to
+# those of real sessions on the machine, which must never be killed. The ids
+# come from this test's own debug log, which is harvested before it is reset.
+harvest_watchdog_ids() {
+  sed -n 's/.* start_watchdog session=\([^ ]*\) .*/\1/p' "$TMP/debug.log" >> "$TMP/watchdog-ids" 2>/dev/null || true
+}
+reset_debug_log() { harvest_watchdog_ids; : > "$TMP/debug.log"; }
+kill_leftover_watchdogs() {
+  local sid watchdog
+  harvest_watchdog_ids
+  [[ -f "$TMP/watchdog-ids" ]] || return 0
+  while IFS= read -r sid; do
+    [[ -n "$sid" ]] || continue
+    watchdog="/tmp/harness-docker-watchdog-claude-$sid.pid"
+    [[ -f "$watchdog" ]] || continue
+    kill "$(cat "$watchdog" 2>/dev/null)" 2>/dev/null || true
+    rm -f "$watchdog"
+  done < "$TMP/watchdog-ids"
+}
+
+# A consumer that closed its end of the pipe must not hurt the launch: the
+# launcher still cleans up and returns the session's status, not SIGPIPE's.
+# A function so that ONLY_CLOSED_PIPE=1 can run just this case (a diagnostic).
+closed_pipe_case() {
+  reset_debug_log
+  status=0
+  # A pipe whose reader has gone: a reader opens the fifo, the writer end is
+  # opened here, and the reader exits at once.
+  rm -f "$TMP/closed-pipe"; mkfifo "$TMP/closed-pipe"
+  ( : < "$TMP/closed-pipe" ) &
+  reader=$!
+  exec 3>"$TMP/closed-pipe"
+  wait "$reader"
+  (cd "$TMP/work/project"; env HARNESS_DOCKER_SESSION_END_FD=3 HARNESS_DOCKER_RUN_COMMAND='echo bye; exit 9' \
+    "$ROOT/bin/claude-docker" >"$TMP/out" 2>"$TMP/err") || status=$?
+  exec 3>&-
+  # The command's own output can reach the file a moment after the launcher
+  # returns, so it is waited for, bounded, before it is judged.
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50; do
+    [[ "$(cat "$TMP/out")" == bye ]] && break
+    sleep 0.1
+  done
+  [[ "$status" == 9 && "$(cat "$TMP/out")" == bye ]] || {
+    echo "a closed report pipe changed the launch: status $status" >&2
+    echo "--- stdout (od -c):" >&2; od -c "$TMP/out" >&2
+    echo "--- stderr (od -c):" >&2; od -c "$TMP/err" >&2
+    echo "--- debug log:" >&2; cat "$TMP/debug.log" >&2
+    exit 1
+  }
+  # The cleanup shows in its effects first: the session's pidfile is gone and
+  # its cleanup exec was logged.
+  [[ -z "$(session_pidfile)" ]] && grep -q '_do_session_cleanup' "$TMP/debug.log" \
+    && grep -q run_session_cleanup "$TMP/debug.log" || {
+    echo "a closed report pipe skipped the cleanup: status $status" >&2
+    echo "--- debug log:" >&2; cat "$TMP/debug.log" >&2
+    echo "--- launcher stderr:" >&2; cat "$TMP/err" >&2
+    exit 1
+  }
+  [[ -z "$(session_pidfile)" ]]
+}
+# ONLY_CLOSED_PIPE=1 runs just this case, as a quick diagnostic.
+if [[ "${ONLY_CLOSED_PIPE:-}" == 1 ]]; then closed_pipe_case; echo "closed pipe case: ok"; exit 0; fi
 
 # Stdin EOF still ends a session normally, with the harness's output and status.
 export HARNESS_PID_FILE="$TMP/harness-eof.pid"
@@ -140,7 +238,7 @@ grep -q 'stop_session_now .* result=stopped' "$TMP/debug.log"
 # A signal that arrives while the session is still starting cancels it, however
 # long the start takes: the session exits before it starts the harness.
 export HARNESS_PID_FILE="$TMP/harness-starting.pid" IGNORE_TERM=0 SESSION_START_DELAY=3
-: > "$TMP/debug.log"
+reset_debug_log
 rm -f "$TMP/in"; mkfifo "$TMP/in"; exec 4<>"$TMP/in"
 (cd "$TMP/work/project"; exec "$ROOT/bin/claude-docker" < "$TMP/in" > "$TMP/out") &
 launcher=$!
@@ -263,6 +361,7 @@ for variant in plain ignore-term unconfirmed; do
   fi
   if pgrep -f 'sleep 3001' >/dev/null; then echo "$variant: a command process is left" >&2; exit 1; fi
 done
+kill_leftover_watchdogs
 [[ ! -e "$HARNESS_PID_FILE" ]]
 
 # The exec ID line is printed only when asked for, before the session starts.
@@ -279,12 +378,330 @@ for report in 0 1; do
   done
 done
 
+# The session end report is written to the fd HARNESS_DOCKER_SESSION_END_FD
+# names, and never to stderr, when the end of the session is verified.
+export HARNESS_PID_FILE="$TMP/harness-report-end.pid"
+: > "$DOCKER_LOG"; : > "$TMP/err"; : > "$TMP/report3"
+status=0
+out=$(cd "$project"; printf 'x\n' | env HARNESS_DOCKER_SESSION_END_FD=3 HARNESS_DOCKER_REPORT_EXEC_ID=1 \
+  "$ROOT/bin/claude-docker" 3>"$TMP/report3" 2>"$TMP/err") || status=$?
+[[ "$status" == 0 && "$out" == 'got x' ]] || { echo "natural exit 0 changed: $status" >&2; exit 1; }
+exec_token=$(sed -n 's/^HARNESS_DOCKER_EXEC_ID=//p' "$TMP/err")
+[[ "$(cat "$TMP/report3")" == "HARNESS_DOCKER_SESSION_END=$exec_token exited" ]] \
+  || { echo "no session end line for a natural exit: $(cat "$TMP/report3")" >&2; exit 1; }
+if grep -q 'HARNESS_DOCKER_SESSION_END' "$TMP/err"; then echo "the session end line went to stderr" >&2; exit 1; fi
+# The verified exec ran before the cleanup execs.
+verify_line=$(grep -n 'session_end_verify' "$DOCKER_LOG" | cut -d: -f1)
+cleanup_line=$(grep -n 'pidfile_missing' "$DOCKER_LOG" | head -n 1 | cut -d: -f1)
+[[ -n "$verify_line" && -n "$cleanup_line" && "$verify_line" -lt "$cleanup_line" ]] \
+  || { echo "the end report exec did not run before cleanup" >&2; exit 1; }
+[[ -z "$(session_pidfile)" ]]
+
+# A natural nonzero exit still reports exited and passes its status through.
+: > "$TMP/report3"; : > "$TMP/err"
+status=0
+out=$(cd "$project"; env HARNESS_DOCKER_SESSION_END_FD=3 HARNESS_DOCKER_RUN_COMMAND='echo bye; exit 9' \
+  "$ROOT/bin/claude-docker" 3>"$TMP/report3" 2>"$TMP/err") || status=$?
+[[ "$status" == 9 && "$out" == bye ]] || { echo "natural exit 9 changed: $status" >&2; exit 1; }
+[[ "$(cat "$TMP/report3")" =~ ^HARNESS_DOCKER_SESSION_END=cid-pinned:[0-9]+-[0-9]+-[0-9]+\ exited$ ]] \
+  || { echo "no session end line for exit 9: $(cat "$TMP/report3")" >&2; exit 1; }
+if grep -q 'HARNESS_DOCKER_SESSION_END' "$TMP/err"; then echo "the session end line went to stderr" >&2; exit 1; fi
+
+# A consumer that closed its end of the pipe must not hurt the launch: the
+# launcher still cleans up and returns the session's status, not SIGPIPE's.
+closed_pipe_case
+
+# The line reaches the consumer on any fd of 3 or more, fd 5 and 7 included
+# (the launcher keeps a copy of its input on fd 5).
+for fd in 3 5 7; do
+  : > "$TMP/report3"; : > "$TMP/err"
+  status=0
+  out=$(cd "$project"; printf 'x\n' | { eval "exec $fd>\"\$TMP/report3\""; HARNESS_DOCKER_SESSION_END_FD=$fd exec "$ROOT/bin/claude-docker" 2>"$TMP/err"; }) || status=$?
+  [[ "$status" == 0 && "$out" == 'got x' && "$(cat "$TMP/report3")" =~ ^HARNESS_DOCKER_SESSION_END=cid-pinned:[0-9]+-[0-9]+-[0-9]+\ exited$ ]] \
+    || { echo "report fd $fd: status $status out '$out' line '$(cat "$TMP/report3")'" >&2; exit 1; }
+done
+
+# The docker client can exit before the session has started. The verification
+# cancels the late start instead of reporting an end that is not one, and the
+# line is still right: the session never runs its harness.
+export SESSION_START_DELAY=2 HARNESS_PID_FILE="$TMP/harness-late.pid"
+: > "$TMP/report3"; : > "$TMP/err"; rm -f "$HARNESS_PID_FILE"
+status=0
+out=$(cd "$project"; printf 'x\n' | env MOCK_CLIENT_EARLY_EXIT=1 HARNESS_DOCKER_SESSION_END_FD=3 \
+  "$ROOT/bin/claude-docker" 3>"$TMP/report3" 2>"$TMP/err") || status=$?
+[[ "$(cat "$TMP/report3")" =~ \ exited$ ]] || { echo "late start not reported: $(cat "$TMP/report3")" >&2; exit 1; }
+sleep 3
+[[ ! -e "$HARNESS_PID_FILE" ]] || { echo "a late session ran its harness after the end was reported" >&2; exit 1; }
+[[ -z "$(session_pidfile)" ]]
+unset SESSION_START_DELAY
+
+# A verification exec that fails writes no line.
+: > "$TMP/report3"; : > "$TMP/err"
+status=0
+out=$(cd "$project"; printf 'x\n' | env MOCK_EXEC_FAIL=1 HARNESS_DOCKER_SESSION_END_FD=3 \
+  "$ROOT/bin/claude-docker" 3>"$TMP/report3" 2>"$TMP/err") || status=$?
+[[ "$status" == 0 && "$out" == 'got x' && ! -s "$TMP/report3" ]] \
+  || { echo "a failed verification exec reported: $(cat "$TMP/report3")" >&2; exit 1; }
+
+# A pidfile that is still there writes no line, and the cleanup removes it.
+rm -f "$TMP"/pids/*.cancelled
+: > "$TMP/report3"; : > "$TMP/err"
+status=0
+out=$(cd "$project"; printf 'x\n' | env MOCK_KEEP_PIDFILE=1 HARNESS_DOCKER_SESSION_END_FD=3 \
+  "$ROOT/bin/claude-docker" 3>"$TMP/report3" 2>"$TMP/err") || status=$?
+[[ "$status" == 0 && "$out" == 'got x' && ! -s "$TMP/report3" && -z "$(session_pidfile)" ]] \
+  || { echo "a leftover pidfile reported: $(cat "$TMP/report3")" >&2; exit 1; }
+set -- "$TMP"/pids/*.cancelled; [[ ! -e "$1" ]] || { echo "the verification left its cancel marker behind" >&2; exit 1; }
+
+# A harness that forges the line on its own output cannot reach the report fd.
+: > "$TMP/report3"; : > "$TMP/err"
+out=$(cd "$project"; printf 'x\n' | env FORGE_END=1 HARNESS_DOCKER_SESSION_END_FD=3 HARNESS_DOCKER_REPORT_EXEC_ID=1 \
+  "$ROOT/bin/claude-docker" 3>"$TMP/report3" 2>"$TMP/err")
+exec_token=$(sed -n 's/^HARNESS_DOCKER_EXEC_ID=//p' "$TMP/err")
+[[ "$(cat "$TMP/report3")" == "HARNESS_DOCKER_SESSION_END=$exec_token exited" ]] \
+  || { echo "a forged line reached the report fd: $(cat "$TMP/report3")" >&2; exit 1; }
+
+# Without the variable nothing is written.
+: > "$TMP/report3"; : > "$TMP/err"
+out=$(cd "$project"; printf 'x\n' | "$ROOT/bin/claude-docker" 3>"$TMP/report3" 2>"$TMP/err")
+[[ "$out" == 'got x' && ! -s "$TMP/report3" && ! -s "$TMP/err" ]] \
+  || { echo "unexpected output without the report: $(cat "$TMP/report3")" >&2; exit 1; }
+
+# The consumer's pipe gets EOF when the launcher exits, even while the
+# detached watchdog is still polling, and the line arrives before the slow
+# cleanup is done.
+export IGNORE_TERM=0
+: > "$DOCKER_LOG"
+rm -f "$TMP/in" "$TMP/rpipe"; mkfifo "$TMP/in" "$TMP/rpipe"; exec 4<>"$TMP/in"
+(cat "$TMP/rpipe" > "$TMP/report-eof") 4>&- &
+reader=$!
+set -m
+# fd 4 is closed by a statement of its own: `exec cmd 4>&-` leaks a saved copy of
+# it into the command on bash 3.2, which would keep the input fifo open.
+(cd "$project"; exec 4>&-; exec env MOCK_CLEANUP_DELAY=2 HARNESS_DOCKER_SESSION_END_FD=3 \
+  "$ROOT/bin/claude-docker" < "$TMP/in" > "$TMP/out" 2> "$TMP/err" 3>"$TMP/rpipe") &
+launcher=$!
+set +m
+printf 'x\n' >&4
+wait_for '[[ -s "$HARNESS_PID_FILE" && -n "$(session_pidfile)" ]]'
+exec 4>&-
+wait_bounded 20 "$launcher" || { echo "the eof launcher failed: $?" >&2; exit 1; }
+[[ ! -s "$FD_LOG" ]] || { echo "a docker exec kept the report pipe open: $(cat "$FD_LOG")" >&2; exit 1; }
+[[ "$(cat "$TMP/report-eof")" =~ ^HARNESS_DOCKER_SESSION_END=cid-pinned:[0-9]+-[0-9]+-[0-9]+\ exited$ ]] \
+  || { echo "no session end line on the pipe: $(cat "$TMP/report-eof")" >&2; exit 1; }
+start=$SECONDS
+wait_for '! running "$reader"'
+((SECONDS - start <= 2)) || { echo "the report pipe stayed open past the launcher exit" >&2; exit 1; }
+kill_leftover_watchdogs
+
+# A launcher that is killed outright leaves its session to the detached
+# watchdog, which must still end it with the report fd set: its cleanup exec
+# runs in a fresh shell that has none of the launcher's functions.
+sed -i.bak 's/^_SESSION_HEARTBEAT_INTERVAL_SECONDS=.*/_SESSION_HEARTBEAT_INTERVAL_SECONDS=1/' "$ROOT/bin/lib/generations.sh"
+export HARNESS_PID_FILE="$TMP/harness-wd.pid" IGNORE_TERM=0
+reset_debug_log
+rm -f "$TMP/in" "$HARNESS_PID_FILE"; mkfifo "$TMP/in"; exec 4<>"$TMP/in"
+(cd "$project"; HARNESS_DOCKER_SESSION_END_FD=3 exec "$ROOT/bin/claude-docker" < "$TMP/in" 3>"$TMP/report3" > "$TMP/out" 2>/dev/null) &
+launcher=$!
+wait_for '[[ -f "$HARNESS_PID_FILE" && -n "$(session_pidfile)" ]]'
+wd_pid=$(cat "$HARNESS_PID_FILE")
+kill -KILL "$launcher"; wait "$launcher" 2>/dev/null || true
+wait_for 'grep -q watchdog_cleanup_succeeded "$TMP/debug.log"' \
+  || { echo "the watchdog did not end the session of a killed launcher: $(cat "$TMP/debug.log")" >&2; exit 1; }
+wait_for '! running "$wd_pid"'
+[[ -z "$(session_pidfile)" ]] || { echo "the killed launcher's pidfile was left behind" >&2; exit 1; }
+exec 4>&-
+mv "$ROOT/bin/lib/generations.sh.bak" "$ROOT/bin/lib/generations.sh"
+kill_leftover_watchdogs
+
+# A signal that ends the session reports how, before the slow cleanup is done.
+: > "$DOCKER_LOG"; : > "$TMP/report3"; : > "$TMP/err"
+rm -f "$TMP/in"; mkfifo "$TMP/in"; exec 4<>"$TMP/in"
+set -m
+(cd "$project"; exec env MOCK_CLEANUP_DELAY=3 HARNESS_DOCKER_SESSION_END_FD=3 \
+  "$ROOT/bin/claude-docker" < "$TMP/in" > "$TMP/out" 2> "$TMP/err" 3>"$TMP/report3") &
+launcher=$!
+set +m
+wait_for '[[ -s "$HARNESS_PID_FILE" && -n "$(session_pidfile)" ]]'
+start=$SECONDS
+kill -TERM "$launcher"
+wait_for 'grep -q HARNESS_DOCKER_SESSION_END "$TMP/report3"'
+report_at=$((SECONDS - start))
+status=0; wait_bounded 20 "$launcher" || status=$?
+[[ "$status" == 143 ]] || { echo "reported TERM: launcher exited $status" >&2; exit 1; }
+[[ "$(cat "$TMP/report3")" =~ ^HARNESS_DOCKER_SESSION_END=cid-pinned:[0-9]+-[0-9]+-[0-9]+\ stopped$ ]] \
+  || { echo "TERM did not report stopped: $(cat "$TMP/report3")" >&2; exit 1; }
+((SECONDS - start - report_at >= 2)) || { echo "the session end line came after the cleanup" >&2; exit 1; }
+if grep -q 'HARNESS_DOCKER_SESSION_END' "$TMP/err"; then echo "the session end line went to stderr" >&2; exit 1; fi
+[[ -z "$(session_pidfile)" ]]
+exec 4>&-
+
+# A stop grace with a leading zero is read as decimal, also inside the container.
+export HARNESS_PID_FILE="$TMP/harness-grace08.pid" IGNORE_TERM=0
+rm -f "$TMP/in"; mkfifo "$TMP/in"; exec 4<>"$TMP/in"
+(cd "$project"; exec env HARNESS_DOCKER_STOP_GRACE=08 "$ROOT/bin/claude-docker" < "$TMP/in" > "$TMP/out" 2>/dev/null) &
+launcher=$!
+wait_for '[[ -s "$HARNESS_PID_FILE" && -n "$(session_pidfile)" ]]'
+kill -TERM "$launcher"
+status=0; wait_bounded 15 "$launcher" || status=$?
+[[ "$status" == 143 ]] || { echo "HARNESS_DOCKER_STOP_GRACE=08: launcher exited $status" >&2; exit 1; }
+[[ -z "$(session_pidfile)" ]]
+exec 4>&-
+
+# A wrapper that had to be killed after the grace reports killed. With a grace
+# of 1 s and a harness that ignores TERM, the wrapper is killed before its own
+# 2 s TERM window ends.
+export IGNORE_TERM=1 HARNESS_DOCKER_STOP_GRACE=1
+: > "$TMP/report3"; : > "$TMP/err"
+rm -f "$TMP/in"; mkfifo "$TMP/in"; exec 4<>"$TMP/in"
+set -m
+(cd "$project"; exec env HARNESS_DOCKER_SESSION_END_FD=3 "$ROOT/bin/claude-docker" < "$TMP/in" > "$TMP/out" 2> "$TMP/err" 3>"$TMP/report3") &
+launcher=$!
+set +m
+wait_for '[[ -s "$HARNESS_PID_FILE" && -n "$(session_pidfile)" ]]'
+kill -HUP "$launcher"
+status=0; wait_bounded 20 "$launcher" || status=$?
+[[ "$status" == 129 ]] || { echo "reported HUP: launcher exited $status" >&2; exit 1; }
+[[ "$(cat "$TMP/report3")" =~ ^HARNESS_DOCKER_SESSION_END=cid-pinned:[0-9]+-[0-9]+-[0-9]+\ killed$ ]] \
+  || { echo "HUP did not report killed: $(cat "$TMP/report3")" >&2; exit 1; }
+grep -q 'stop_session_now .* result=killed' "$TMP/debug.log" || { echo "the grace was not honoured" >&2; exit 1; }
+[[ -z "$(session_pidfile)" ]]
+exec 4>&-
+unset IGNORE_TERM HARNESS_DOCKER_STOP_GRACE
+
+# A session cancelled before it started reports cancelled.
+export SESSION_START_DELAY=3
+reset_debug_log; : > "$TMP/report3"; : > "$TMP/err"
+rm -f "$TMP/in"; mkfifo "$TMP/in"; exec 4<>"$TMP/in"
+(cd "$project"; exec env HARNESS_DOCKER_SESSION_END_FD=3 "$ROOT/bin/claude-docker" < "$TMP/in" > "$TMP/out" 2> "$TMP/err" 3>"$TMP/report3") &
+launcher=$!
+wait_for 'grep -q start_watchdog "$TMP/debug.log"'
+kill -TERM "$launcher"
+status=0; wait_bounded 15 "$launcher" || status=$?
+[[ "$status" == 143 ]] || { echo "reported cancel: launcher exited $status" >&2; exit 1; }
+[[ "$(cat "$TMP/report3")" =~ ^HARNESS_DOCKER_SESSION_END=cid-pinned:[0-9]+-[0-9]+-[0-9]+\ cancelled$ ]] \
+  || { echo "cancel did not report cancelled: $(cat "$TMP/report3")" >&2; exit 1; }
+exec 4>&-
+unset SESSION_START_DELAY
+sleep 3.5
+[[ -z "$(session_pidfile)" ]]
+
+# An unconfirmed stop exits 125 and writes no line.
+export MOCK_FAIL_STOP=1
+: > "$TMP/report3"; : > "$TMP/err"
+rm -f "$TMP/in"; mkfifo "$TMP/in"; exec 4<>"$TMP/in"
+set -m
+(cd "$project"; exec env HARNESS_DOCKER_SESSION_END_FD=3 "$ROOT/bin/claude-docker" < "$TMP/in" > /dev/null 2> "$TMP/err" 3>"$TMP/report3") &
+launcher=$!
+set +m
+wait_for '[[ -n "$(session_pidfile)" ]]'
+wrapper=$(cat "$(session_pidfile)")
+sleep 0.5
+kill -TERM "$launcher"
+status=0; wait_bounded 15 "$launcher" || status=$?
+[[ "$status" == 125 ]] && grep -q 'could not confirm' "$TMP/err" \
+  && [[ ! -s "$TMP/report3" ]] \
+  || { echo "unconfirmed stop: exit $status, report $(cat "$TMP/report3")" >&2; exit 1; }
+kill -HUP "$wrapper"
+wait_for '! running "$wrapper"'
+unset MOCK_FAIL_STOP
+kill_leftover_watchdogs
+exec 4>&-
+
+# A report fd that is not an integer of 3 or more, or is closed, is refused
+# before Docker is involved.
+: > "$DOCKER_LOG"
+for bad in 2 abc '' 9; do
+  status=0
+  if [[ "$bad" == 9 ]]; then
+    (cd "$project"; env HARNESS_DOCKER_SESSION_END_FD=9 HARNESS_DOCKER_RUN_COMMAND=true \
+      "$ROOT/bin/claude-docker" 9>&- >/dev/null 2>"$TMP/err") || status=$?
+  else
+    (cd "$project"; env HARNESS_DOCKER_SESSION_END_FD="$bad" HARNESS_DOCKER_RUN_COMMAND=true \
+      "$ROOT/bin/claude-docker" >/dev/null 2>"$TMP/err") || status=$?
+  fi
+  [[ "$status" == 2 ]] && grep -q 'HARNESS_DOCKER_SESSION_END_FD' "$TMP/err" \
+    || { echo "HARNESS_DOCKER_SESSION_END_FD='$bad' not refused (exit $status)" >&2; exit 1; }
+done
+[[ ! -s "$DOCKER_LOG" ]] || { echo "a bad report fd reached docker" >&2; exit 1; }
+# A report fd that the caller did not pass at all (closed at start, as when a
+# parent could not hand it over) is refused and nothing reaches stdout.
+: > "$DOCKER_LOG"
+status=0
+(cd "$project"; env HARNESS_DOCKER_SESSION_END_FD=3 HARNESS_DOCKER_RUN_COMMAND=true \
+  "$ROOT/bin/claude-docker" 3>&- >"$TMP/out" 2>"$TMP/err") || status=$?
+[[ "$status" == 2 && ! -s "$TMP/out" && ! -s "$DOCKER_LOG" ]] && grep -q 'not open for writing' "$TMP/err" \
+  || { echo "an fd that was never passed was not refused (exit $status): $(cat "$TMP/out" "$TMP/err")" >&2; exit 1; }
+# The report fd cannot be forwarded into the session.
+status=0
+(cd "$project"; env HARNESS_DOCKER_SESSION_END_FD=3 HARNESS_DOCKER_FORWARD_ENV=HARNESS_DOCKER_SESSION_END_FD \
+  "$ROOT/bin/claude-docker" 3>/dev/null >/dev/null 2>"$TMP/err" </dev/null) || status=$?
+[[ "$status" != 0 ]] && grep -q "cannot be forwarded" "$TMP/err" \
+  || { echo "the report fd was not refused in HARNESS_DOCKER_FORWARD_ENV (exit $status)" >&2; exit 1; }
+# An fd that is the same file as standard output or error is refused: the
+# harness shares both, so a line there could be forged. A pipe is not compared.
+: > "$DOCKER_LOG"
+status=0
+(cd "$project"; env HARNESS_DOCKER_SESSION_END_FD=3 HARNESS_DOCKER_RUN_COMMAND=true \
+  "$ROOT/bin/claude-docker" 3>"$TMP/alias.out" >&3 2>"$TMP/err") || status=$?
+[[ "$status" == 2 ]] && grep -q 'same file' "$TMP/err" \
+  || { echo "an fd aliasing stdout was not refused (exit $status): $(cat "$TMP/err")" >&2; exit 1; }
+status=0
+(cd "$project"; env HARNESS_DOCKER_SESSION_END_FD=3 HARNESS_DOCKER_RUN_COMMAND=true \
+  "$ROOT/bin/claude-docker" 3>"$TMP/alias.out" 2>&3 >/dev/null) || status=$?
+[[ "$status" == 2 ]] && grep -q 'same file' "$TMP/alias.out" \
+  || { echo "an fd aliasing stderr was not refused (exit $status): $(cat "$TMP/alias.out")" >&2; exit 1; }
+[[ ! -s "$DOCKER_LOG" ]] || { echo "an aliased report fd reached docker" >&2; exit 1; }
+# The same holds when standard output or error is a pipe: a report fd that is a
+# dup of it is refused, and a pipe of its own is accepted.
+: > "$DOCKER_LOG"; status=0
+out=$(cd "$project"; env HARNESS_DOCKER_SESSION_END_FD=3 HARNESS_DOCKER_RUN_COMMAND=true \
+  "$ROOT/bin/claude-docker" 3>&1 2>&1) || status=$?
+[[ "$status" == 2 && "$out" == *'same file'* && ! -s "$DOCKER_LOG" ]] \
+  || { echo "an fd aliasing a stdout pipe was not refused (exit $status): $out" >&2; exit 1; }
+status=0
+out=$(cd "$project"; env HARNESS_DOCKER_SESSION_END_FD=3 HARNESS_DOCKER_RUN_COMMAND=true \
+  "$ROOT/bin/claude-docker" 2>&1 3>&2 1>/dev/null) || status=$?
+[[ "$status" == 2 && "$out" == *'same file'* && ! -s "$DOCKER_LOG" ]] \
+  || { echo "an fd aliasing a stderr pipe was not refused (exit $status): $out" >&2; exit 1; }
+rm -f "$TMP/own-pipe.out"; : > "$TMP/report3"
+status=0
+(cd "$project"; printf 'x\n' | env HARNESS_DOCKER_SESSION_END_FD=3 "$ROOT/bin/claude-docker" 3> >(cat > "$TMP/own-pipe.out") >/dev/null 2>&1) || status=$?
+wait_for 'grep -q "HARNESS_DOCKER_SESSION_END=" "$TMP/own-pipe.out"' \
+  && [[ "$status" == 0 ]] || { echo "a pipe of its own was refused or unused (exit $status)" >&2; exit 1; }
+# The report fd and the stop grace come from the caller only: config/.env lines
+# for them are ignored.
+printf 'HARNESS_DOCKER_SESSION_END_FD=3\nHARNESS_DOCKER_STOP_GRACE=0\n' > "$ENV_FILE"
+: > "$TMP/report3"; status=0
+out=$(cd "$project"; printf 'x\n' | "$ROOT/bin/claude-docker" 3>"$TMP/report3" 2>"$TMP/err") || status=$?
+rm -f "$ENV_FILE"
+[[ "$status" == 0 && "$out" == 'got x' && ! -s "$TMP/report3" ]] \
+  || { echo "config/.env set the report fd or the stop grace (exit $status): $(cat "$TMP/report3" "$TMP/err")" >&2; exit 1; }
+# A read-only fd is refused too: writing the line to it could never work.
+: > "$DOCKER_LOG"; echo ro > "$TMP/ro.txt"
+status=0
+(cd "$project"; env HARNESS_DOCKER_SESSION_END_FD=3 HARNESS_DOCKER_RUN_COMMAND=true \
+  "$ROOT/bin/claude-docker" 3<"$TMP/ro.txt" >/dev/null 2>"$TMP/err") || status=$?
+[[ "$status" == 2 && ! -s "$DOCKER_LOG" ]] || { echo "a read-only report fd was not refused (exit $status)" >&2; exit 1; }
+# The verification exec runs as the session's user, so its cancel marker is not root's.
+: > "$DOCKER_LOG"
+(cd "$project"; printf 'x\n' | env HARNESS_DOCKER_SESSION_END_FD=3 "$ROOT/bin/claude-docker" 3>"$TMP/report3" >/dev/null 2>&1)
+grep -A1 '^exec -u tester cid-pinned sh -c $' "$DOCKER_LOG" | grep -q session_end_verify \
+  || { echo "the verification exec did not run as the session user" >&2; exit 1; }
+# The bounds are accepted, and the fd is not inherited by a docker exec.
+status=0
+out=$(cd "$project"; printf 'x\n' | env HARNESS_DOCKER_STOP_GRACE=60 HARNESS_DOCKER_SESSION_END_FD=3 \
+  "$ROOT/bin/claude-docker" 3>"$TMP/report3" 2>"$TMP/err") || status=$?
+[[ "$status" == 0 ]] && grep -q ' exited$' "$TMP/report3" \
+  || { echo "HARNESS_DOCKER_STOP_GRACE=60 broke the launch: $(cat "$TMP/report3")" >&2; exit 1; }
+[[ ! -s "$FD_LOG" ]] || { echo "a docker exec inherited the report fd: $(cat "$FD_LOG")" >&2; exit 1; }
+
 # The probe tells whether a tool started under the harness of a session after a
 # given time is still running. It reads the container and starts nothing.
 if [[ -d /proc/self ]]; then
   export HARNESS_PID_FILE="$TMP/harness-probe.pid" TOOL_PID_FILE="$TMP/tool.pid" IGNORE_TERM=0
   rm -f "$TMP/in" "$TMP/err" "$TOOL_PID_FILE"; mkfifo "$TMP/in"; exec 4<>"$TMP/in"
-  (cd "$project"; HARNESS_DOCKER_REPORT_EXEC_ID=1 exec "$ROOT/bin/claude-docker" < "$TMP/in" > "$TMP/out" 2> "$TMP/err" 4>&-) &
+  (cd "$project"; exec 4>&-; HARNESS_DOCKER_REPORT_EXEC_ID=1 exec "$ROOT/bin/claude-docker" < "$TMP/in" > "$TMP/out" 2> "$TMP/err") &
   launcher=$!
   wait_for '[[ -s "$HARNESS_PID_FILE" && -n "$(session_pidfile)" ]]'
   token=$(sed -n 's/^HARNESS_DOCKER_EXEC_ID=//p' "$TMP/err")
@@ -306,14 +723,18 @@ if [[ -d /proc/self ]]; then
   echo endtool >&4
   wait_for '! running "$(cat "$TOOL_PID_FILE")"'
   [[ "$(probe "$(date +%s)")" == idle ]]
-  # Tokens that name nothing, or nothing valid, fail without an answer.
-  for token_override in '' cid-pinned:1-2-3 garbage 'cid pinned:1-2-3' 'cid-pinned:../x'; do
+  # Tokens that name nothing valid fail without an answer.
+  for token_override in '' garbage 'cid pinned:1-2-3' 'cid-pinned:../x'; do
     status=0; answer=$(probe "$(date +%s)" 2>"$TMP/probe-err") || status=$?
     [[ "$status" == 1 && -z "$answer" && -s "$TMP/probe-err" ]] || { echo "token '$token_override' not refused" >&2; exit 1; }
   done
+  # A well-formed token whose session never existed answers ended.
+  token_override='cid-pinned:1-2-3'
+  status=0; answer=$(probe "$(date +%s)" 2>/dev/null) || status=$?
+  [[ "$status" == 0 && "$answer" == ended ]] || { echo "unknown token: $status '$answer'" >&2; exit 1; }
   unset token_override
   status=0; answer=$(MOCK_EXEC_FAIL=1 probe "$(date +%s)" 2>/dev/null) || status=$?
-  [[ "$status" == 1 && -z "$answer" ]]
+  [[ "$status" == 1 && -z "$answer" ]] || { echo "a failed probe exec answered '$answer'" >&2; exit 1; }
   for since in '' abc -5 1.5; do
     status=0; answer=$(probe "$since" 2>/dev/null) || status=$?
     [[ "$status" == 2 && -z "$answer" ]] || { echo "SINCE '$since' gave status $status" >&2; exit 1; }
@@ -322,7 +743,7 @@ if [[ -d /proc/self ]]; then
   # A session that has not started yet answers starting; a cancelled one does not.
   export SESSION_START_DELAY=3 HARNESS_PID_FILE="$TMP/harness-starting2.pid"
   rm -f "$TMP/err"
-  (cd "$project"; HARNESS_DOCKER_REPORT_EXEC_ID=1 exec "$ROOT/bin/claude-docker" < "$TMP/in2" > /dev/null 2> "$TMP/err" 4>&- 6>&-) &
+  (cd "$project"; exec 4>&- 6>&-; HARNESS_DOCKER_REPORT_EXEC_ID=1 exec "$ROOT/bin/claude-docker" < "$TMP/in2" > /dev/null 2> "$TMP/err") &
   starting=$!
   wait_for 'grep -q EXEC_ID "$TMP/err"'
   token=$(sed -n 's/^HARNESS_DOCKER_EXEC_ID=//p' "$TMP/err")
@@ -332,16 +753,44 @@ if [[ -d /proc/self ]]; then
   exec 6>&-
   wait_bounded 15 "$starting"
   unset SESSION_START_DELAY
-  # An ended session's token fails instead of reporting idle.
+  # An ended session's token answers ended.
   exec 4>&-
   wait_bounded 15 "$launcher"
   status=0; answer=$(probe "$(date +%s)" 2>/dev/null) || status=$?
-  [[ "$status" == 1 && -z "$answer" ]]
+  [[ "$status" == 0 && "$answer" == ended ]] || { echo "ended session: $status '$answer'" >&2; exit 1; }
+  # A cancel marker without a launcher or a heartbeat answers ended too.
+  : > "$TMP/pids/claude-session-fake2-1-2.cancelled"
+  token_override='cid-pinned:fake2-1-2'
+  status=0; answer=$(probe "$(date +%s)" 2>/dev/null) || status=$?
+  [[ "$status" == 0 && "$answer" == ended ]] || { echo "cancelled session: $status '$answer'" >&2; exit 1; }
+  unset token_override
+  rm -f "$TMP/pids/claude-session-fake2-1-2.cancelled"
+  # A fresh heartbeat in any generation keeps the answer starting, so a
+  # launcher in another process namespace is not taken for ended.
+  # Its own generation directory, so the ended session's watchdog cannot
+  # remove it together with its empty heartbeat directory.
+  mkdir -p "$ROOT/config/.generations/gen-x"
+  touch "$ROOT/config/.generations/gen-x/${token#*:}.hb"
+  [[ "$(probe "$(date +%s)")" == starting ]] || { echo "a fresh heartbeat did not keep starting" >&2; exit 1; }
+  rm -f "$ROOT/config/.generations/gen-x/${token#*:}.hb"
+  [[ "$(probe "$(date +%s)")" == ended ]] || { echo "no pidfile, no heartbeat, no launcher did not answer ended" >&2; exit 1; }
+  # A probe that answers ended for a session that has not started cancels a
+  # wrapper that starts later: it exits 143 and never runs its harness.
+  rm -f "$TMP/pids/claude-session-late9-1-2.cancelled" "$HARNESS_PID_FILE"
+  token_override='cid-pinned:late9-1-2'
+  status=0; answer=$(probe "$(date +%s)" 2>/dev/null) || status=$?
+  unset token_override
+  [[ "$status" == 0 && "$answer" == ended && -e "$TMP/pids/claude-session-late9-1-2.cancelled" ]] \
+    || { echo "probe of an unstarted session: $status '$answer'" >&2; exit 1; }
+  status=0
+  (cd "$project"; env CLAUDE_SESSION_ID=late9-1-2 HARNESS_DOCKER_SESSION_PID_DIR="$TMP/pids" "$TMP/session-bin/claude-session" </dev/null >/dev/null 2>&1) || status=$?
+  [[ "$status" == 143 && ! -e "$HARNESS_PID_FILE" ]] || { echo "a wrapper started after the probe was not cancelled (exit $status)" >&2; exit 1; }
+  unset token_override
 fi
 
 # The probe tells a supervisor that this launcher stops its session on a signal.
 HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version | grep -qx stop_on_signal
-for feature in run_command turn_activity; do
+for feature in run_command turn_activity session_end_report; do
   HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version | grep -qx "$feature"
 done
 echo "session stop tests passed"

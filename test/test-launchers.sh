@@ -97,22 +97,22 @@ rm -f "$ENV_FILE"
 # The feature probe starts nothing (the codex one only reads the container's configuration); a launcher without it would run the harness.
 : > "$LOG"
 (cd "$TMP/work/project"; HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/opencode-docker" --version > "$TMP/out")
-[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nturn_activity' ]]
+[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nturn_activity\nsession_end_report' ]]
 [[ ! -s "$LOG" ]]
 # Claude and Codex advertise their host-shared credential directories.
 : > "$LOG"
 (cd "$TMP/work/project"; HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/claude-docker" --version > "$TMP/out")
-[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nturn_activity\nclaude_home_shared' ]]
+[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nturn_activity\nsession_end_report\nclaude_home_shared' ]]
 [[ ! -s "$LOG" ]]
 (cd "$TMP/work/project"; MOCK_CODEX_HOME=/abs/.codex HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$TMP/out" 2>"$TMP/err")
-[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nturn_activity\ncodex_home_shared\ncodex_home=/abs/.codex' ]]
+[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nturn_activity\nsession_end_report\ncodex_home_shared\ncodex_home=/abs/.codex' ]]
 [[ ! -s "$TMP/err" ]]
 if grep -q '^exec ' "$LOG"; then exit 1; fi
 # The codex_home line needs a running container and an absolute CODEX_HOME; otherwise the probe stays quiet and succeeds.
 for case_env in 'MOCK_STATUS=exited MOCK_CODEX_HOME=/abs/.codex' 'MOCK_INSPECT_FAIL=1 MOCK_CODEX_HOME=/abs/.codex' 'MOCK_CODEX_HOME=relative/.codex' 'MOCK_CODEX_HOME=' 'MOCK_UNSET=1'; do
   : > "$LOG"
   (cd "$TMP/work/project"; env $case_env HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$TMP/out" 2>"$TMP/err")
-  [[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nturn_activity\ncodex_home_shared' ]]
+  [[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nturn_activity\nsession_end_report\ncodex_home_shared' ]]
   [[ ! -s "$TMP/err" ]]
   if grep -q '^exec ' "$LOG"; then exit 1; fi
 done
@@ -189,11 +189,17 @@ cat > "$TMP/bin/lsof" <<'EOF'
 EOF
 chmod +x "$TMP/bin/socat" "$TMP/bin/lsof"
 python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' "$TMP/agent.sock"
-export SOCAT_LOG="$TMP/socat.log" SOCAT_LOCK_DIR="$TMP/socat-locks" MOCK_RELAY_PORT=19922; : > "$SOCAT_LOG"; mkdir -p "$SOCAT_LOCK_DIR"
+# Two free ports chosen per run: the relay is mocked, so no real port is bound,
+# but the numbers must not depend on what else runs on this machine (a real
+# relay on 19922, or another run of this test).
+free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+RELAY_PORT=$(free_port); RELAY_PORT2=$(free_port)
+while [[ "$RELAY_PORT2" == "$RELAY_PORT" ]]; do RELAY_PORT2=$(free_port); done
+export SOCAT_LOG="$TMP/socat.log" SOCAT_LOCK_DIR="$TMP/socat-locks" MOCK_RELAY_PORT=$RELAY_PORT; : > "$SOCAT_LOG"; mkdir -p "$SOCAT_LOCK_DIR"
 relay_home="$TMP/relay-home"; mkdir -p "$relay_home"; PID_FILE="$relay_home/.harness-docker-ssh-relay.pid"
 AGENT_SOCK="$TMP/agent.sock"
 socat_lines() { wc -l < "$SOCAT_LOG" | tr -d ' '; }
-wait_for() { local i; for ((i = 0; i < 50; i++)); do eval "$1" && return 0; sleep 0.1; done; echo "timed out waiting for: $1" >&2; return 1; }
+wait_for() { local i; for ((i = 0; i < 300; i++)); do eval "$1" && return 0; sleep 0.1; done; echo "timed out waiting for: $1" >&2; return 1; }
 launch() { (cd "$TMP/work/project"; HOME="$relay_home" SSH_AUTH_SOCK="$AGENT_SOCK" "$ROOT/bin/pi-docker" --version); }
 relay_line() { printf 'TCP-LISTEN:%s,fork,reuseaddr,bind=127.0.0.1 UNIX-CONNECT:%s' "$1" "$2"; }
 
@@ -244,7 +250,7 @@ wait_for '! kill -0 "$pipe_pid" 2>/dev/null' || { kill "$pipe_pid" 2>/dev/null; 
 grep -q '^harness-mock$' "$TMP/pipe.out"
 wait_for '[[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null'
 wait_for '[[ "$(socat_lines)" == 1 ]]'
-grep -Fxq "$(relay_line 19922 "$AGENT_SOCK")" "$SOCAT_LOG"
+grep -Fxq "$(relay_line "$RELAY_PORT" "$AGENT_SOCK")" "$SOCAT_LOG"
 relay_pid=$(cat "$PID_FILE")
 
 launch >/dev/null; sleep 0.3
@@ -262,7 +268,7 @@ python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' 
 launch >/dev/null
 wait_for '! kill -0 "$relay_pid" 2>/dev/null'
 wait_for '[[ "$(socat_lines)" == 3 ]]'
-grep -Fxq "$(relay_line 19922 "$AGENT_SOCK")" "$SOCAT_LOG"
+grep -Fxq "$(relay_line "$RELAY_PORT" "$AGENT_SOCK")" "$SOCAT_LOG"
 wait_for '[[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null'
 relay_pid=$(cat "$PID_FILE")
 
@@ -273,7 +279,7 @@ python3 -c 'import socket,sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])' 
 launch >/dev/null
 wait_for '! kill -0 "$relay_pid" 2>/dev/null'
 wait_for '[[ "$(socat_lines)" == 4 ]]'
-grep -Fxq "$(relay_line 19922 "$AGENT_SOCK")" "$SOCAT_LOG"
+grep -Fxq "$(relay_line "$RELAY_PORT" "$AGENT_SOCK")" "$SOCAT_LOG"
 wait_for '[[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null'
 relay_pid=$(cat "$PID_FILE")
 
@@ -295,9 +301,9 @@ if grep -q 'already served' "$TMP/reuse.out"; then exit 1; fi
 [[ "$(socat_lines)" == 5 && ! -f "$PID_FILE" ]]
 
 # The launcher heals on the port the container was started with.
-MOCK_RELAY_PORT=20000 launch >/dev/null
+MOCK_RELAY_PORT=$RELAY_PORT2 launch >/dev/null
 wait_for '[[ "$(socat_lines)" == 6 ]]'
-grep -Fxq "$(relay_line 20000 "$AGENT_SOCK")" "$SOCAT_LOG"
+grep -Fxq "$(relay_line "$RELAY_PORT2" "$AGENT_SOCK")" "$SOCAT_LOG"
 wait_for '[[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null'
 relay_pid=$(cat "$PID_FILE")
 

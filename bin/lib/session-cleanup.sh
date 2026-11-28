@@ -69,6 +69,46 @@ _container_user() {
   printf '%s' "${1:-${HARNESS_DOCKER_USER:-$(whoami)}}"
 }
 
+# Whether a session end report fd number may be closed in a child: digits
+# only, at most three of them, and 3 or more. Below that it would close
+# stdin, stdout or stderr instead.
+_report_fd_closeable() {
+  local fd="$1"
+  case "$fd" in ''|*[!0-9]*) return 1 ;; esac
+  ((${#fd} <= 3)) || return 1
+  fd=${fd#"${fd%%[!0]*}"}
+  case "$fd" in ''|1|2) return 1 ;; esac
+  return 0
+}
+
+# `docker exec` for a launcher session: with HARNESS_DOCKER_SESSION_END_FD set
+# to a usable fd, that fd is closed in the docker client, so neither the
+# session in the container nor a lingering client can write to, or keep open,
+# the report consumer's pipe; the consumer sees EOF when the launcher exits.
+_container_exec() {
+  if _report_fd_closeable "${HARNESS_DOCKER_SESSION_END_FD:-}"; then
+    eval "docker \"\$@\" $HARNESS_DOCKER_SESSION_END_FD>&-"
+  else
+    docker "$@"
+  fi
+}
+
+# Like _container_exec, for the one session `docker exec` a launcher starts in
+# the background: it replaces the already-backgrounded subshell with the docker
+# client itself, so the launcher's exec pid and signal behavior are unchanged.
+# The fd is closed by a statement of its own, never as `exec docker ... N>&-`:
+# bash 3.2 (macOS /bin/bash) saves the closed fd as a copy on a higher number
+# when a redirection is attached to `exec`, and that copy leaks into the docker
+# client and the session, which would keep the report pipe open.
+_container_exec_bg() {
+  if _report_fd_closeable "${HARNESS_DOCKER_SESSION_END_FD:-}"; then
+    eval "exec $HARNESS_DOCKER_SESSION_END_FD>&-"
+    exec docker "$@"
+  else
+    exec docker "$@"
+  fi
+}
+
 # Runs inside the container. Stops the transient claude daemon when nothing is
 # left that could legitimately own background work: no session pidfiles and no
 # claude process attached to a terminal. Prints "daemon_stopped" when it acted.
@@ -96,9 +136,15 @@ echo daemon_stopped
 # Usage: _spawn_detached <bash_script> [args...]
 # Inside <bash_script>, positional args start at $1 (with $0 being "sh").
 _spawn_detached() {
-  local script="$1"; shift
+  local script="$1" prefix="" fd
+  shift
+  if _report_fd_closeable "${HARNESS_DOCKER_SESSION_END_FD:-}"; then
+    fd="$HARNESS_DOCKER_SESSION_END_FD"
+    prefix="eval \"exec $fd>&-\" 2>/dev/null || :
+"
+  fi
   if command -v setsid >/dev/null 2>&1; then
-    setsid bash -c "$script" sh "$@" >/dev/null 2>&1 </dev/null &
+    setsid bash -c "$prefix$script" sh "$@" >/dev/null 2>&1 </dev/null &
   elif command -v python3 >/dev/null 2>&1; then
     python3 -c '
 import os, sys
@@ -106,16 +152,16 @@ if os.fork() > 0:
     os._exit(0)
 os.setsid()
 os.execvp("bash", ["bash", "-c", sys.argv[1], "sh"] + sys.argv[2:])
-' "$script" "$@" >/dev/null 2>&1 </dev/null &
+' "$prefix$script" "$@" >/dev/null 2>&1 </dev/null &
   elif command -v perl >/dev/null 2>&1; then
     perl -e '
 use POSIX qw(setsid);
 exit 0 if fork();
 setsid();
 exec("bash", "-c", $ARGV[0], "sh", @ARGV[1..$#ARGV]);
-' "$script" "$@" >/dev/null 2>&1 </dev/null &
+' "$prefix$script" "$@" >/dev/null 2>&1 </dev/null &
   else
-    nohup bash -c "$script" sh "$@" >/dev/null 2>&1 </dev/null &
+    nohup bash -c "$prefix$script" sh "$@" >/dev/null 2>&1 </dev/null &
   fi
 }
 
@@ -224,7 +270,7 @@ run_session_cleanup() {
 _do_session_cleanup() {
   local container="$1" session_id="$2" pidfile result status
   pidfile=$(_session_pidfile "$session_id")
-  result=$(docker exec "$container" sh -c '
+  result=$(_container_exec exec "$container" sh -c '
     f="$1"
     [ -f "$f" ] || { echo "pidfile_missing"; exit 1; }
     pid=$(cat "$f")
@@ -248,11 +294,14 @@ _do_session_cleanup() {
 # It succeeds only when the stop is confirmed: the wrapper stopped, was killed
 # and is verified gone, or never started. A wrapper that is still alive after the
 # KILL, or a `docker exec` that fails, is a failure the caller may retry.
+# The result string it prints (`stopped pid=…`, `killed pid=…`, `alive pid=…`,
+# or `cancelled_before_start`) is also left in `_stop_session_now_result`
+# for the caller.
 # Usage: stop_session_now <container> <session_id> <user> [timeout_seconds]
 stop_session_now() {
   local container="$1" session_id="$2" user="$3" timeout="${4:-5}" pidfile result status
   pidfile=$(_session_pidfile "$session_id")
-  result=$(docker exec -u "$user" "$container" sh -c '
+  result=$(_container_exec exec -u "$user" "$container" sh -c '
     f="$1"; ticks=$(($2 * 10)); cancel="${1%.pid}.cancelled"
     mkdir -p "${1%/*}" && : > "$cancel" || exit 1
     [ -f "$f" ] || { echo "cancelled_before_start"; exit 0; }
@@ -277,6 +326,9 @@ stop_session_now() {
     rm -f "$f" "$cancel"
   ' sh "$pidfile" "$timeout" 2>/dev/null)
   status=$?
+  # The result is also left in _stop_session_now_result, so the caller can map
+  # what happened to the session without parsing the debug log.
+  _stop_session_now_result="$result"
   _session_debug_log "stop_session_now session_id=$session_id status=$status result=${result:-none}"
   return "$status"
 }
@@ -296,7 +348,7 @@ _kill_watchdog() {
 _stop_daemon_if_idle() {
   local container="$1" user="$2" stopped session_pid_dir
   session_pid_dir=$(_session_pid_dir)
-  stopped=$(docker exec -u "$user" "$container" sh -c "$_IDLE_STOP_SNIPPET" sh "$session_pid_dir" 2>/dev/null) || true
+  stopped=$(_container_exec exec -u "$user" "$container" sh -c "$_IDLE_STOP_SNIPPET" sh "$session_pid_dir" 2>/dev/null) || true
   [ -n "$stopped" ] && _session_debug_log "daemon_stopped_idle container=$container"
   return 0
 }
@@ -360,7 +412,7 @@ reap_stale_sessions() {
   fi
   user=$(_container_user "${2:-}")
   session_pid_dir=$(_session_pid_dir)
-  pidfiles=$(docker exec "$container" sh -c 'ls "$1"/*-session-*.pid 2>/dev/null' sh "$session_pid_dir") || true
+  pidfiles=$(_container_exec exec "$container" sh -c 'ls "$1"/*-session-*.pid 2>/dev/null' sh "$session_pid_dir") || true
   # Not a for-loop: this file is sourced by both bash and zsh, and zsh does
   # not word-split unquoted expansions.
   printf '%s\n' "$pidfiles" | while IFS= read -r pidfile; do
@@ -371,7 +423,7 @@ reap_stale_sessions() {
     session_id="${session_id%.pid}"
     _session_is_stale "$session_harness" "$session_id" || continue
     _session_debug_log "reap_stale_session harness=$session_harness session_id=$session_id"
-    docker exec "$container" sh -c '
+    _container_exec exec "$container" sh -c '
       f="$1"
       [ -f "$f" ] || exit 0
       pid=$(cat "$f")

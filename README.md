@@ -38,7 +38,11 @@ codex-docker
 
 Launch from a mounted working directory. Arguments are forwarded to the selected
 harness. A launcher that receives TERM, INT, or HUP stops its session in the
-container before it exits, or exits 125 when it cannot confirm the stop (see [Session lifecycle](docs/lifecycle.md)). Use
+container before it exits, or exits 125 when it cannot confirm the stop (see [Session lifecycle](docs/lifecycle.md)). A supervising program can ask a launcher
+what it supports with `HARNESS_DOCKER_PRINT_FEATURES=1`, get a session token to
+probe with `HARNESS_DOCKER_REPORT_EXEC_ID=1`, and receive a verified
+`HARNESS_DOCKER_SESSION_END=…` line on a file descriptor it names with
+`HARNESS_DOCKER_SESSION_END_FD`. Use
 `harness-docker-ctrl shell`, `exec`, `rebuild`, `gc`, or `stop` for shared
 lifecycle operations. Read [Setup](docs/setup.md) before first use.
 `rebuild` upgrades the image's Alpine packages and refreshes the harness CLIs

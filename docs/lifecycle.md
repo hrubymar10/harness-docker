@@ -96,22 +96,98 @@ HARNESS_DOCKER_PROBE=<token> HARNESS_DOCKER_SINCE=<unix seconds> claude-docker
 
 The probe prints `starting` while the session's `docker exec` is still
 starting it (no pidfile yet, no cancel marker, and the launcher's `docker exec`
-is still running on the host); a supervisor treats it like `busy`. Otherwise it
+is still running on the host); a supervisor treats it like `busy`. A launcher
+in another process namespace, as inside the sandbox, cannot be seen that way,
+so a fresh session heartbeat keeps the answer `starting` too. When the
+container answers that the session has no pidfile and no cancel marker, or
+only a cancel marker, and neither a local `docker exec` nor a fresh heartbeat
+explains it, the probe prints `ended` and exits 0: the session ended without
+ever being busy, or was cancelled before it started. Before it answers `ended`
+for a session with no cancel marker, the probe writes that marker in the
+container and looks for the pidfile once more (a second `docker exec`, as the
+session user), so a wrapper that is merely late cancels itself when it starts
+instead of running unseen; a pidfile that has appeared by then is probed as
+usual. The marker is left in place after `ended`, and an `ended` answer never
+comes from a failed `docker exec`. Otherwise it
 prints `busy` when the harness (the wrapper's child) has a live,
 non-zombie descendant, other than itself, that started at or after
 `HARNESS_DOCKER_SINCE` minus 2 seconds, and `idle` otherwise, and exits 0. It
 runs one `docker exec` into the container named by the token, which need not be
-the current generation's, and reads `/proc` there read-only: no relay heal, no
-watchdog, no heartbeat, no `docker info`, no lock. A malformed (including empty), unknown, or
-ended token, or a container that is not running, prints a message on stderr,
-nothing on stdout, and exits 1. A missing or non-numeric
+the current generation's, and reads `/proc` there read-only (only the `ended`
+answer above writes the marker): no relay heal, no
+watchdog, no heartbeat, no `docker info`, no lock. A malformed (including
+empty) token, a container that is not running, a failed `docker exec`, and any
+other answer from the container print a message on stderr, nothing on stdout,
+and exit 1. The `ended` answer is new for consumers that already use the probe
+for `turn_activity`: a token whose session is over now exits 0 with `ended`
+instead of exiting 1, so they should handle it. A missing or non-numeric
 `HARNESS_DOCKER_SINCE` exits 2; leading zeros are read as decimal.
+
+With `HARNESS_DOCKER_SESSION_END_FD=<n>`, a launch (harness or command)
+reports when the end of its session is verified. `<n>` must be an integer of 3
+or more that is open for writing (not read-only) in the launcher; anything else is refused
+before Docker is involved. When the end is verified, the launcher writes
+exactly one line to that fd, at most once per launch:
+
+```
+HARNESS_DOCKER_SESSION_END=<container id>:<session id> <how>
+```
+
+The token is the same one the `HARNESS_DOCKER_EXEC_ID` line prints. `<how>` is
+`exited` when the session ended by itself: after the harness or command exits
+and before its cleanup, the launcher runs one `docker exec` that prints `gone`
+when the session's pidfile is absent, and only such an answer is reported. It
+is `stopped`, `killed`, or `cancelled` when a signal ended the session and the
+stop was confirmed (the wrapper exited on its HUP, was killed once the grace
+elapsed, or was cancelled before it started); the line is written before the
+launcher waits for its client and cleans up. The line is written with a single
+write, and the launcher's exit code is unaffected: a session that ends with a
+nonzero status is still reported as `exited`, and the launcher still returns
+that status. Everything else writes no line: a `docker exec` that fails or
+answers something else, a pidfile that is still there, an unconfirmed stop
+(the launcher exits 125), and a launch without the variable. A missing line
+means the end is unknown, never that the session has ended; a supervisor
+should keep treating the session as possibly running until a line arrives.
+
+Before it looks for the pidfile, the natural-exit verification writes the
+session's cancel marker, the way a stop does, and removes it again when the
+pidfile is still there. A session whose docker client exited before the
+wrapper wrote its pidfile is therefore cancelled when it starts late, and the
+`exited` line stays true. The marker may remain for a session that has ended;
+it is harmless, and the marker is what cancels a late start, so nothing
+deletes it early. A write to a consumer that has closed its end is ignored: it
+never changes the launcher's exit code or skips its cleanup. The launcher uses the fd as given, except fd 5, which it
+keeps for a copy of its input and so moves to a free fd between 6 and 9. An fd
+that is the same file, terminal or pipe as standard output or error is refused
+(exit 2), because the harness shares both. Only a positive match refuses: on
+Linux the comparison is exact, and where it cannot be made (macOS pipes) it
+falls back to the identity `lsof` prints and otherwise accepts the fd. The
+report fd and the stop grace are read from the caller's environment only;
+`config/.env` lines for them are ignored.
+
+The line goes only to that fd, never to stderr: the harness inside the
+container shares the launcher's stderr and knows its own token, so a line
+there could release a live session. The launcher closes the fd in every child
+it starts: the `docker exec` that runs the session, the detached watchdog, and
+every cleanup, reaper and stop exec. Once the launcher exits, the consumer's
+pipe gets EOF, and nothing in the container can write to it or keep it open.
+A consumer can therefore read the fd until EOF: every line is a verified end,
+and EOF without a line means the launch is over and the end is unknown. See
+[Security](security.md) for the residual risk of a launcher that runs inside
+the sandbox.
+
+`HARNESS_DOCKER_STOP_GRACE` is how long, in seconds, a signalled launcher lets
+the session's wrapper exit on its HUP before it kills the wrapper's process
+group. It is an integer from 1 to 60 and defaults to 5; any other value is
+refused before Docker is involved. The check that the KILL worked still waits
+up to 2 seconds, so a signalled launcher that confirms the stop exits after
+about the grace plus 2 seconds at worst, plus the time its cleanup needs.
 
 Such a program can tell what its launcher does: with
 `HARNESS_DOCKER_PRINT_FEATURES=1` the launcher prints its features one per line
 (`forward_env` for the forwarding above, `stop_on_signal` for the signal
-handling, `run_command` for the command mode, and `turn_activity` for the exec
-ID and probe above; `claude-docker` also prints `claude_home_shared`, which says the
+handling, `run_command` for the command mode, `turn_activity` for the exec
+ID and probe above, and `session_end_report` for the session end line above; `claude-docker` also prints `claude_home_shared`, which says the
 container works in the host's Claude configuration directory, mounted at the
 same path, so a session made on either side can be continued on the other;
 `codex-docker` prints `codex_home_shared`, which says the container uses the

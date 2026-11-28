@@ -88,6 +88,16 @@ user's temporary files to sandbox processes.
   resolved or checked), and the exit marker must lie inside the checkout. The
   exec-ID probe reads the container's process table read-only and can only
   report whether a descendant exists.
+- A session end report (`HARNESS_DOCKER_SESSION_END_FD`) goes only to the fd
+  the launcher's caller names, which the launcher closes in the session's
+  `docker exec` and in every detached child, so a harness session cannot write
+  it and cannot keep the consumer's pipe open. A launcher that was itself
+  started inside the sandbox is the exception: a same-uid process in the
+  container could reach the launcher's report fd through
+  `/proc/<launcher pid>/fd/<n>` and forge or delay the report. That requires
+  the session's own uid in the container and is outside the
+  accident-prevention threat model; a supervisor that runs launchers inside
+  the sandbox should not trust a session end report from them.
 - Harness extensions, packages, plugins, skills, prompts, and local instruction
   files are trusted code or trusted input. `~/AGENTS.md` and `~/CLAUDE.md` are
   writable from the sandbox, so a session can change the instructions that
