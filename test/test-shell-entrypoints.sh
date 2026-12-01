@@ -24,6 +24,7 @@ case "$1" in
     case "$*" in
       *State.Status*) echo running ;;
       *Config.Env*) ;;
+      *com.docker.compose.oneoff*) echo False ;;
       *com.docker.compose.project*) echo harness-docker-gmanual ;;
       *) echo "$MOUNT" ;;
     esac ;;

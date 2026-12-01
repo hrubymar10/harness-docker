@@ -26,6 +26,7 @@ case "$1" in
   ps) echo cid ;;
   inspect)
     if [[ "$*" == *State.Status* ]]; then echo running
+    elif [[ "$*" == *com.docker.compose.oneoff* ]]; then echo False
     elif [[ "$*" == *com.docker.compose.project* ]]; then echo harness-docker-gmanual
     else echo "$MOUNT"
     fi

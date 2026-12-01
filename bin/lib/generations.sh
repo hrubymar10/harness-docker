@@ -149,14 +149,36 @@ _heartbeat_mtime() {
   printf '%s' "$mtime"
 }
 
-generation_agent_container_id() {
-  local generation="$1" project
-  project=$(generation_project_name "$generation") || return 1
+# Compose labels the images it builds with the project and service labels, so a
+# container started by hand from a harness image with plain `docker run`
+# inherits them. Only real Compose service containers additionally carry
+# com.docker.compose.oneoff=False, so every container lookup filters on it: a
+# stray image-labelled container can then never win the selection again.
+compose_service_containers() {
+  local project="$1" service="$2"
   docker ps \
     --filter "label=com.docker.compose.project=$project" \
-    --filter 'label=com.docker.compose.service=harness' \
+    --filter "label=com.docker.compose.service=$service" \
+    --filter 'label=com.docker.compose.oneoff=False' \
     --filter status=running \
-    --format '{{.ID}}' | head -n 1
+    --format '{{.ID}}'
+}
+
+# Selects the generation's harness service container. More than one running
+# match is ambiguous and fails loudly instead of guessing: the first hit used to
+# be the stray image-labelled container, which broke every launch.
+generation_agent_container_id() {
+  local generation="$1" project ids id
+  project=$(generation_project_name "$generation") || return 1
+  ids=$(compose_service_containers "$project" harness)
+  [[ -n "$ids" ]] || return 1
+  id=$(printf '%s\n' "$ids" | head -n 1)
+  if [[ "$ids" != "$id" ]]; then
+    printf 'Error: multiple running harness containers for Compose project %s:\n%s\nStop the stray container(s) so exactly one remains.\n' \
+      "$project" "$ids" >&2
+    return 1
+  fi
+  printf '%s' "$id"
 }
 
 current_agent_container_id() {
@@ -172,7 +194,11 @@ current_agent_container_id() {
 }
 
 container_generation() {
-  local container="$1" project prefix generation
+  local container="$1" project prefix generation oneoff
+  # Only a real Compose service container counts as a generation member: the
+  # oneoff label is set on containers but not on the images they came from.
+  oneoff=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.oneoff"}}' "$container" 2>/dev/null) || return 1
+  [[ "$oneoff" == False ]] || return 1
   project=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$container" 2>/dev/null) || return 1
   prefix="${HARNESS_COMPOSE_PROJECT_NAME:-harness-docker}-g"
   [[ "$project" == "$prefix"* ]] || return 1
@@ -186,7 +212,12 @@ list_generations() {
   prefix="${HARNESS_COMPOSE_PROJECT_NAME:-harness-docker}-g"
   {
     current=$(read_current_generation 2>/dev/null) && printf '%s\n' "$current"
-    docker ps -a --filter 'label=com.docker.compose.project' \
+    # -a lists stopped containers too, so the reaper can collect a half-down
+    # generation; the oneoff filter keeps hand-started strays out of it, which
+    # also means a stray can never make gc compose down a generation.
+    docker ps -a \
+      --filter 'label=com.docker.compose.oneoff=False' \
+      --filter 'label=com.docker.compose.project' \
       --format '{{.Label "com.docker.compose.project"}}' 2>/dev/null | while IFS= read -r project; do
         [[ "$project" == "$prefix"* ]] && printf '%s\n' "${project#"$prefix"}"
       done

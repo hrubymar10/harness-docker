@@ -14,7 +14,15 @@ set -euo pipefail
 case "$1" in
   ps)
     project=""
-    [[ "$*" =~ com.docker.compose.project=([^[:space:]]+) ]] && project="${BASH_REMATCH[1]}"
+    all=false
+    for f in "$@"; do
+      case "$f" in
+        -a) all=true ;;
+        label=com.docker.compose.project=*) project="${f#label=com.docker.compose.project=}" ;;
+      esac
+    done
+    # Every fixture row is a real Compose service container, so both the
+    # service and the container-only oneoff label filters always match here.
     if [[ -n "$project" ]]; then
       awk -F'|' -v project="$project" '$1 == project {print $2}' "$MOCK_CONTAINERS"
     else
@@ -23,7 +31,13 @@ case "$1" in
     ;;
   inspect)
     container="${*: -1}"
-    awk -F'|' -v container="$container" '$2 == container {print $1}' "$MOCK_CONTAINERS"
+    # Every fixture container is a real Compose service container, so the
+    # container-only oneoff label is always False.
+    if [[ "$*" == *com.docker.compose.oneoff* ]]; then
+      printf 'False\n'
+    else
+      awk -F'|' -v container="$container" '$2 == container {print $1}' "$MOCK_CONTAINERS"
+    fi
     ;;
   exec)
     shift

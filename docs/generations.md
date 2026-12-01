@@ -55,5 +55,17 @@ the destination for new work but must not interrupt active work, while abandoned
 generations are reclaimed after their final heartbeat expires. `status` reports
 each generation's live-session count and newest heartbeat age.
 
+Container selection is unambiguous by label. Compose labels the images it builds
+with the project and service labels, so a container started by hand from a
+harness image (`docker run`, not Compose) inherits them. Real Compose service
+containers additionally carry `com.docker.compose.oneoff=False`, which images
+never get, so every container lookup — the current harness container, the
+health-check trio, generation discovery, and `container_generation` — filters
+on that label. A hand-started stray container is therefore ignored everywhere
+and can never be picked as the generation's container or counted as a
+generation. If more than one real harness service container still matches for a
+generation, the lookup fails and lists the IDs instead of picking the first;
+stop the stray container so exactly one remains.
+
 `restart` has intentionally different semantics: it stops every generation
 before starting a fresh one. Use it when zero-downtime handoff is not required.

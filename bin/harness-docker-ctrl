@@ -511,9 +511,9 @@ wait_for_generation() {
   project=$(generation_project_name "$generation")
   echo "Waiting for generation $generation to become healthy..."
   for _attempt in $(seq 1 90); do
-    harness_id=$(docker ps --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=harness --filter status=running --format '{{.ID}}' | head -n1)
-    filter_id=$(docker ps --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=filter-proxy --filter status=running --format '{{.ID}}' | head -n1)
-    socket_id=$(docker ps --filter "label=com.docker.compose.project=$project" --filter label=com.docker.compose.service=socket-proxy --filter status=running --format '{{.ID}}' | head -n1)
+    harness_id=$(compose_service_containers "$project" harness | head -n 1)
+    filter_id=$(compose_service_containers "$project" filter-proxy | head -n 1)
+    socket_id=$(compose_service_containers "$project" socket-proxy | head -n 1)
     if [[ -n "$harness_id$filter_id$socket_id" && -n "$harness_id" && -n "$filter_id" && -n "$socket_id" ]] \
       && docker exec "$harness_id" true >/dev/null 2>&1 \
       && [[ "$(docker exec "$harness_id" curl -fsS --max-time 2 http://filter-proxy:2375/_ping 2>/dev/null || true)" == OK ]]; then

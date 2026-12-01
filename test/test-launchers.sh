@@ -26,6 +26,7 @@ case "$1" in
       *Config.Env*)
         [[ -z "${MOCK_RELAY_PORT:-}" ]] || printf 'SSH_RELAY_HOST=host.docker.internal\nSSH_RELAY_PORT=%s\n' "$MOCK_RELAY_PORT"
         [[ -z "${MOCK_CODEX_HOME+x}" ]] || printf 'CODEX_HOME=%s\n' "$MOCK_CODEX_HOME" ;;
+      *com.docker.compose.oneoff*) echo False ;;
       *com.docker.compose.project*) echo harness-docker-gmanual ;;
       *) echo "$MOUNT" ;;
     esac
