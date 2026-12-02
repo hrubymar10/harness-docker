@@ -25,6 +25,26 @@ _load_harness_env() {
   done < "$env_file"
 }
 
+# Claude Code inlines every <config dir>/session-env/<session id>/*.sh file into
+# each shell call, and a SessionStart hook that appends to one on every start
+# grows it until a call's environment passes the kernel's per-string limit
+# (128 KB on Linux) and every shell call fails with E2BIG. Warn about a file
+# over a threshold, from one `find` that does not read any file. It only
+# warns: it never writes, renames or deletes, and it never fails the launch.
+_warn_oversized_session_env() {
+  local threshold="${HARNESS_DOCKER_SESSION_ENV_WARN_BYTES:-}" dir file size
+  [[ "$HARNESS" == claude ]] || return 0
+  [[ "$threshold" =~ ^[1-9][0-9]{0,14}$ ]] || threshold=65536
+  dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/session-env"
+  [[ -d "$dir" ]] || return 0
+  find "$dir" -mindepth 2 -maxdepth 2 -type f -name '*.sh' -size +"${threshold}c" 2>/dev/null | while IFS= read -r file; do
+    size=$(wc -c < "$file" 2>/dev/null) || continue
+    printf 'Warning: %s is %s bytes (over %s): a SessionStart hook probably appends its lines on every start; clean the file or fix the hook.\n' \
+      "$file" "${size//[[:space:]]/}" "$threshold" >&2
+  done || true
+  return 0
+}
+
 # <HARNESS>_LAUNCH_FLAGS replaces the launcher's built-in flags; an empty
 # value clears them.
 _apply_launch_flags_override() {
@@ -535,6 +555,7 @@ harness_main() {
   else
     _apply_launch_flags_override
     _forwarded_env_flags || return 1
+    _warn_oversized_session_env || true
   fi
   # The signal path's HUP grace, in seconds. Unset means the default; any set
   # value that is not an integer from 1 to 60 is refused before anything starts.

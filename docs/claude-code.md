@@ -17,6 +17,13 @@ which resets the flags by design. For VS Code, configure the absolute path to
 `claude-docker-vscode-wrapper` as `claudeCode.claudeProcessWrapper` and set
 `claudeCode.useTerminal` to `false`, because terminal mode bypasses the wrapper.
 The launcher exports `CLAUDE_SESSION_ID` and uses the mounted `CLAUDE_CONFIG_DIR`.
+Before a session starts (not in command mode) it warns on stderr, once per file,
+about any `session-env/*/*.sh` file under that directory larger than
+`HARNESS_DOCKER_SESSION_ENV_WARN_BYTES` bytes (a positive integer, default
+65536; an invalid value falls back to the default). Claude inlines those files
+into every shell call, and a SessionStart hook that appends to one on every
+start eventually makes every call fail with E2BIG. The check is one `find`; it
+reads no file and never changes, removes, or blocks anything.
 
 Claude's configuration must use the directory layout described in
 [Setup](setup.md); the controller fails closed when the unsafe legacy file bind
