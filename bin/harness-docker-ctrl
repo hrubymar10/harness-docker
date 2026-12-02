@@ -526,21 +526,30 @@ wait_for_generation() {
   return 1
 }
 
+# The token keys the Alpine upgrade layer (and is the per-harness fallback key).
+# It is reused until it is a day old, unless minting is forced.
 resolve_harness_refresh() {
-  local mint="$1" token
-  if [[ "$mint" == true ]]; then
-    HARNESS_REFRESH_TOKEN=$(date +%s)
-    HARNESS_REFRESH_MINTED=true
+  local mint="$1" token now
+  now=$(date +%s)
+  token=$(cat "$CONFIG_DIR/.harness-refresh" 2>/dev/null || true)
+  if [[ "$mint" != true && "$token" =~ ^[0-9]+$ ]] && (( now - token < 86400 )); then
+    HARNESS_REFRESH_TOKEN="$token"
+    HARNESS_REFRESH_MINTED=false
   else
-    token=$(cat "$CONFIG_DIR/.harness-refresh" 2>/dev/null || true)
-    if [[ "$token" =~ ^[0-9]+$ ]]; then
-      HARNESS_REFRESH_TOKEN="$token"
-      HARNESS_REFRESH_MINTED=false
-    else
-      HARNESS_REFRESH_TOKEN=$(date +%s)
-      HARNESS_REFRESH_MINTED=true
-    fi
+    HARNESS_REFRESH_TOKEN="$now"
+    HARNESS_REFRESH_MINTED=true
   fi
+}
+
+# Fill HARNESS_KEY_ARGS with the per-harness cache keys. A pin from the
+# environment (e.g. CODEX_VERSION) already changes its install layer.
+resolve_harness_key_args() {
+  local line
+  HARNESS_KEY_ARGS=()
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    HARNESS_KEY_ARGS+=(--build-arg "$line")
+  done < <(harness_refresh_build_args "$(date +%s).$$")
 }
 
 persist_harness_refresh() {
@@ -571,8 +580,10 @@ start_generation() {
   local -a build_args=(docker compose -p "$project" "${COMPOSE_FILES[@]}" -f "$image_override" build --build-arg "VERSION=$version")
   [[ "$no_cache" != true ]] || build_args+=(--no-cache)
   [[ -z "$HARNESS_REFRESH_TOKEN" ]] || build_args+=(--build-arg "HARNESS_REFRESH=$HARNESS_REFRESH_TOKEN")
+  resolve_harness_key_args
+  build_args+=(${HARNESS_KEY_ARGS[@]+"${HARNESS_KEY_ARGS[@]}"})
 
-  if ! "${build_args[@]}"; then
+  if ! BUILDX_NO_DEFAULT_ATTESTATIONS=1 "${build_args[@]}"; then
     stop_builder_heartbeat "$generation"
     return 1
   fi
@@ -744,13 +755,14 @@ cmd_start() {
 }
 
 cmd_rebuild() {
-  local skip_mismatch_notice="$1" no_cache=false old="" old_image="" old_manifest="" new_manifest="" generation
+  local skip_mismatch_notice="$1" no_cache=false refresh=false old="" old_image="" old_manifest="" new_manifest="" generation
   shift
-  (($# <= 1)) || die 'usage: harness-docker-ctrl rebuild [--no-cache]'
+  (($# <= 1)) || die 'usage: harness-docker-ctrl rebuild [--no-cache|--refresh]'
   case "${1:-}" in
     '') ;;
     --no-cache) no_cache=true ;;
-    *) die 'usage: harness-docker-ctrl rebuild [--no-cache]' ;;
+    --refresh) refresh=true ;;
+    *) die 'usage: harness-docker-ctrl rebuild [--no-cache|--refresh]' ;;
   esac
   check_docker_api_version; AWS_PROXY_MIGRATION_CHECK=true; setup_env; AWS_PROXY_MIGRATION_CHECK=false
   auto_reap_retired
@@ -761,7 +773,7 @@ cmd_rebuild() {
   if [[ "$skip_mismatch_notice" != true ]] && running_image_mismatch "$old"; then
     echo "Rebuilding for checkout $CHECKOUT_VERSION (running image: $RUNNING_IMAGE_VERSION)." >&2
   fi
-  start_generation "$no_cache" true
+  start_generation "$no_cache" "$refresh"
   generation="$STARTED_GENERATION"
   write_current_generation "$generation"
   stop_builder_heartbeat "$generation"
@@ -811,8 +823,10 @@ cmd_build_image() {
   local -a build_args=(docker compose -p "$project" "${COMPOSE_FILES[@]}" -f "$image_override" build --build-arg "VERSION=$version")
   [[ "$no_cache" != true ]] || build_args+=(--no-cache)
   [[ -z "$HARNESS_REFRESH_TOKEN" ]] || build_args+=(--build-arg "HARNESS_REFRESH=$HARNESS_REFRESH_TOKEN")
+  resolve_harness_key_args
+  build_args+=(${HARNESS_KEY_ARGS[@]+"${HARNESS_KEY_ARGS[@]}"})
 
-  "${build_args[@]}"
+  BUILDX_NO_DEFAULT_ATTESTATIONS=1 "${build_args[@]}"
   persist_harness_refresh
   tag_latest
 }

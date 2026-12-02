@@ -217,8 +217,9 @@ path for editor integrations.
 - `status` reports generation state and live session counts;
 - `shell` opens the configured container shell at the mirrored working path;
 - `exec <claude|codex|pi|vibe|opencode> [args...]` invokes a supported launcher;
-- `rebuild [--no-cache]` upgrades Alpine packages and refreshes harness
-  installs on cached base layers,
+- `rebuild [--no-cache|--refresh]` reinstalls only the harnesses with a new
+  upstream release, upgrades Alpine packages at most daily (`--refresh` forces
+  it) on cached layers,
   starts, health-checks, and switches to a replacement;
 - `build-image [--no-cache]` builds without starting a generation; and
 - `gc` removes non-current generations when they have no fresh host-side session heartbeats.
@@ -233,11 +234,11 @@ stops a previously running gateway, and `stop` always stops it. Use
 `mcpbridge-start` and `mcpbridge-stop` to apply configuration changes without a
 container rebuild. See [Host MCP gateway](mcpbridge.md).
 
-`start` and `build-image` reuse the last rebuild's harness layers by default.
-If the saved refresh token is missing or invalid, the next build mints one.
-`rebuild` uses the cache but upgrades Alpine packages and refreshes harness
-installs. Use `--no-cache` with
-any of those commands to rebuild every image layer.
+All builds reuse cached layers; harnesses reinstall only when their latest
+upstream version changes, and the Alpine upgrade refreshes when the saved
+refresh token is missing, invalid, or a day old. Use `--no-cache` with
+any of those commands to rebuild every image layer. See
+[Generations and rebuilds](generations.md).
 
 Every successful image build also updates `harness-docker:latest` for direct
 external `docker run` calls; managed generations remain pinned to versioned

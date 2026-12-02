@@ -52,7 +52,26 @@ else
   /bin/date "$@"
 fi
 EOF
-chmod +x "$TMP/bin/docker" "$TMP/bin/git" "$TMP/bin/date"
+cat > "$TMP/bin/npm" <<'EOF'
+#!/bin/bash
+[[ "${MOCK_OFFLINE:-}" != 1 ]] || exit 1
+case "$*" in
+  *openai/codex*) echo 1.2.3 ;;
+  *pi-coding-agent*) echo 2.0.0 ;;
+  *opencode-ai*) echo 3.1.0 ;;
+  *) exit 1 ;;
+esac
+EOF
+cat > "$TMP/bin/curl" <<'EOF'
+#!/bin/bash
+[[ "${MOCK_OFFLINE:-}" != 1 ]] || exit 1
+case "$*" in
+  *claude-code-releases/latest*) echo 4.5.6 ;;
+  *pypi.org*) echo '{"info":{"version":"0.7.8"}}' ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$TMP/bin/docker" "$TMP/bin/git" "$TMP/bin/date" "$TMP/bin/npm" "$TMP/bin/curl"
 export MOCK_LOG="$TMP/docker.log" MOCK_DATE_COUNTER="$TMP/date-counter"
 common=(PATH="$TMP/bin:$PATH" TMPDIR="$TMP/tmp" HARNESS_DOCKER_SKIP_UPDATE_CHECK=1 ALLOWED_BIND_MOUNTS=/allowed HOST_UID=1000 HOST_USER=tester)
 
@@ -121,10 +140,34 @@ if grep -Fq -- '--no-cache' "$TMP/rebuild-one.build"; then exit 1; fi
 first_refresh=$(sed -n 's/.*HARNESS_REFRESH=\([0-9][0-9]*\).*/\1/p' "$TMP/rebuild-one.build")
 [[ -n "$first_refresh" && "$(cat "$life_root/config/.harness-refresh")" == "$first_refresh" ]]
 
+# Per-harness cache keys carry each harness's latest version; the OS-upgrade
+# token is reused while it is under a day old, so a rebuild with nothing new
+# keeps every layer.
+for key in CC_REFRESH=4.5.6 CODEX_REFRESH=1.2.3 PI_REFRESH=2.0.0 VIBE_REFRESH=0.7.8 OPENCODE_REFRESH=3.1.0; do
+  grep -Fq -- "--build-arg $key" "$TMP/rebuild-one.build"
+done
 run_build_case rebuild-two rebuild
-second_refresh=$(sed -n 's/.*HARNESS_REFRESH=\([0-9][0-9]*\).*/\1/p' "$TMP/rebuild-two.build")
-[[ -n "$first_refresh" && -n "$second_refresh" && "$first_refresh" != "$second_refresh" ]]
-[[ "$(cat "$life_root/config/.harness-refresh")" == "$second_refresh" ]]
+grep -Fq -- "HARNESS_REFRESH=$first_refresh" "$TMP/rebuild-two.build"
+[[ "$(cat "$life_root/config/.harness-refresh")" == "$first_refresh" ]]
+
+# An explicit --refresh or a stale token mints a new token.
+run_build_case rebuild-refresh rebuild --refresh
+refreshed=$(sed -n 's/.*HARNESS_REFRESH=\([0-9][0-9]*\).*/\1/p' "$TMP/rebuild-refresh.build")
+[[ -n "$refreshed" && "$refreshed" != "$first_refresh" && "$(cat "$life_root/config/.harness-refresh")" == "$refreshed" ]]
+echo 1000 > "$life_root/config/.harness-refresh"
+run_build_case rebuild-stale rebuild
+stale=$(sed -n 's/.*HARNESS_REFRESH=\([0-9][0-9]*\).*/\1/p' "$TMP/rebuild-stale.build")
+[[ "$stale" != 1000 && "$(cat "$life_root/config/.harness-refresh")" == "$stale" ]]
+
+# Offline: each unresolved harness is keyed to a value unique to the build, so
+# it reinstalls, and says so.
+: > "$MOCK_LOG"
+env MOCK_OFFLINE=1 "${life_common[@]}" "$life_root/bin/harness-docker-ctrl" rebuild > "$TMP/rebuild-offline.out" 2> "$TMP/rebuild-offline.err"
+grep '^compose .* build ' "$MOCK_LOG" > "$TMP/rebuild-offline.build"
+for key in CC CODEX PI VIBE OPENCODE; do
+  grep -Eq -- "--build-arg ${key}_REFRESH=unresolved-[0-9]+\\.[0-9]+" "$TMP/rebuild-offline.build"
+done
+[[ $(grep -c 'Could not resolve the latest' "$TMP/rebuild-offline.err") == 5 ]]
 
 run_build_case rebuild-no-cache rebuild --no-cache
 grep -Fq -- '--no-cache' "$TMP/rebuild-no-cache.build"
@@ -188,7 +231,7 @@ fi
 unset MOCK_BUILD_FAIL
 
 if env "${life_common[@]}" "$life_root/bin/harness-docker-ctrl" rebuild --bogus > "$TMP/bogus.out" 2>&1; then exit 1; fi
-grep -Fq 'usage: harness-docker-ctrl rebuild [--no-cache]' "$TMP/bogus.out"
+grep -Fq 'usage: harness-docker-ctrl rebuild [--no-cache|--refresh]' "$TMP/bogus.out"
 
 # Optional mcpbridge follows start/rebuild configuration and is always stopped.
 mkdir -p "$life_root/mcpbridge"

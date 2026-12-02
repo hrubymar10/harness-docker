@@ -8,12 +8,33 @@ ID for the entire session; a later rebuild never retargets a running harness.
 `harness-docker-ctrl rebuild` builds and starts a replacement, waits for its
 health checks, then atomically switches the pointer. Existing sessions remain on
 the retired generation and new sessions enter the replacement. `start` and
-`build-image` reuse the last rebuild's harness layers by default; only `rebuild`
-or `--no-cache` refresh them. If the saved refresh token is missing or invalid,
-the next build mints one. Rebuilds reuse cached base-image layers by default
-while upgrading the image's Alpine packages and refreshing all harness CLI
-installs, so trust-store and other security updates arrive with any rebuild.
-Pass `--no-cache` to rebuild every image layer from scratch.
+`build-image` reuse cached layers by default. Before each build the controller
+resolves every harness's latest upstream release on the host (npm registry,
+PyPI, and the Claude Code release feed) and passes it as that harness's
+`CC_REFRESH`, `CODEX_REFRESH`, `PI_REFRESH`, `VIBE_REFRESH`, or
+`OPENCODE_REFRESH` build arg. A harness reinstalls only when its own key (or a
+`*_VERSION` pin) changes, so a rebuild with nothing new reuses every harness
+layer and a new release of one harness reinstalls just that one. Each harness installs in its own
+Dockerfile stage (npm harnesses under a private prefix merged into
+`/usr/local` by the final stage), because layers within one stage chain and
+would otherwise reinstall every harness after the changed one. The install
+still takes the newest installable release, so Vibe keeps falling back to an
+older wheel when the newest one has none for this image. If a version cannot be
+resolved (for example offline, or without npm or curl on the host), a notice
+is printed and that harness is keyed to a value unique to the build, so it
+reinstalls on every build as it did before keys existed. The lookups need `npm`
+and `curl` on the host, plus `jq` or `python3` to read the PyPI answer, and
+each is bounded to about ten seconds. The Claude key is the `latest` release,
+which is what the installer installs when no version is given.
+
+The Alpine package upgrade runs after the harness installs and is keyed to the
+shared refresh token in `config/.harness-refresh`. That token is reused for a
+day; it is minted again when it is missing, invalid, or older than 24 hours, on
+`rebuild --refresh`, and on `--no-cache`. Trust-store and other security fixes
+therefore arrive within a day, or immediately on request, without reinstalling
+the harnesses. Pass `--no-cache` to rebuild every image layer from scratch.
+Image builds set `BUILDX_NO_DEFAULT_ATTESTATIONS=1` to disable provenance
+attestations and keep the exported image small.
 
 After a successful handoff, `rebuild` compares the harness versions baked into
 the outgoing and replacement images. Changed harnesses show the old and new

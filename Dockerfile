@@ -1,4 +1,4 @@
-FROM alpine:3.24
+FROM alpine:3.24 AS base
 
 # ── System packages ──────────────────────────────────────────────
 RUN apk add --no-cache \
@@ -106,32 +106,33 @@ ENV NODE_PATH=/usr/local/lib/node_modules
 ENV PATH="${HOST_HOME}/.local/bin:/usr/local/custom-bin:${PATH}"
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false
 
-# ── Alpine package updates ──────────────────────────────────────
-# `apk add` does not upgrade a package that a cached layer above already holds,
-# so trust-store and other security fixes would otherwise wait for a --no-cache
-# build. HARNESS_REFRESH changes on every rebuild, which re-runs this upgrade.
-ARG HARNESS_REFRESH=""
-RUN apk upgrade --no-cache
+# ── Harness installs ─────────────────────────────────────────────
+# Each harness installs in its own stage, keyed by its own <NAME>_REFRESH arg.
+# The launcher sets that arg to the harness's latest upstream version (or, when
+# it cannot be resolved, to the shared refresh token), so a harness reinstalls
+# only when its own key or pin changes. Layers within one stage chain, so
+# separate stages are what keep one harness's update from reinstalling the
+# others. npm harnesses install under a private prefix and the final stage
+# merges the prefixes into /usr/local.
 
-# CLI installs are ordered from least- to most-frequently pinned for caching.
-
-# ── opencode-ai (MIT) ───────────────────────────────────────────
+FROM base AS install-opencode
 ARG OPENCODE_VERSION=""
+ARG OPENCODE_REFRESH=""
 RUN if [ -n "$OPENCODE_VERSION" ]; then \
-      npm install -g "opencode-ai@${OPENCODE_VERSION}"; \
+      npm install -g --prefix /opt/harness-prefix/opencode "opencode-ai@${OPENCODE_VERSION}"; \
     else \
-      npm install -g opencode-ai; \
+      npm install -g --prefix /opt/harness-prefix/opencode opencode-ai; \
     fi \
-    && opencode --version
-ENV OPENCODE_DISABLE_AUTOUPDATE=1
+    && /opt/harness-prefix/opencode/bin/opencode --version
 
-# ── Mistral Vibe ────────────────────────────────────────────────
-ARG VIBE_VERSION=""
-ENV UV_TOOL_DIR=/opt/uv-tools
-ENV UV_TOOL_BIN_DIR=/usr/local/bin
 # Vibe verifies TLS against the certifi bundle in its own environment, which
 # only changes when Vibe's dependencies do. Use the OS store instead, which the
-# package upgrade above keeps current.
+# package upgrade keeps current.
+FROM base AS install-vibe
+ARG VIBE_VERSION=""
+ARG VIBE_REFRESH=""
+ENV UV_TOOL_DIR=/opt/uv-tools
+ENV UV_TOOL_BIN_DIR=/opt/harness-prefix/vibe/bin
 ENV VIBE_ENABLE_SYSTEM_TRUST_STORE=true
 # Some releases publish only glibc wheels. Refusing to build mistral-vibe from
 # source makes uv pick the newest release that installs on musl, instead of
@@ -142,37 +143,64 @@ RUN if [ -n "$VIBE_VERSION" ]; then \
       uv tool install --no-build-package mistral-vibe mistral-vibe; \
     fi \
     && chmod -R a+rX /opt/uv-tools \
-    && gosu "${HOST_USER}" vibe --version
+    && gosu "${HOST_USER}" /opt/harness-prefix/vibe/bin/vibe --version
 
-# ── pi ──────────────────────────────────────────────────────────
+FROM base AS install-pi
 ARG PI_VERSION=""
+ARG PI_REFRESH=""
 RUN if [ -n "$PI_VERSION" ]; then \
-      npm install -g --ignore-scripts "@earendil-works/pi-coding-agent@${PI_VERSION}"; \
+      npm install -g --ignore-scripts --prefix /opt/harness-prefix/pi "@earendil-works/pi-coding-agent@${PI_VERSION}"; \
     else \
-      npm install -g --ignore-scripts @earendil-works/pi-coding-agent; \
+      npm install -g --ignore-scripts --prefix /opt/harness-prefix/pi @earendil-works/pi-coding-agent; \
     fi
 
-# ── Codex CLI (npm package) ──────────────────────────────────────
+FROM base AS install-codex
 ARG CODEX_VERSION=""
+ARG CODEX_REFRESH=""
 RUN if [ -n "$CODEX_VERSION" ]; then \
-      npm install -g "@openai/codex@${CODEX_VERSION}"; \
+      npm install -g --prefix /opt/harness-prefix/codex "@openai/codex@${CODEX_VERSION}"; \
     else \
-      npm install -g @openai/codex; \
+      npm install -g --prefix /opt/harness-prefix/codex @openai/codex; \
     fi \
-    && vendored_rg=$(find /usr/local/lib/node_modules -type f -path '*/codex-path/rg' -print -quit) \
+    && vendored_rg=$(find /opt/harness-prefix/codex/lib/node_modules -type f -path '*/codex-path/rg' -print -quit) \
     && test -n "$vendored_rg" \
     && ln -sf /usr/bin/rg "$vendored_rg" \
     && "$vendored_rg" --version
 
-# ── Claude Code (native installer) ─────────────────────────────
+# install.sh with no argument installs the `latest` release, which is the value
+# CC_REFRESH is keyed on (see harness-versions.sh).
+FROM base AS install-claude
 ARG CC_VERSION=""
+ARG CC_REFRESH=""
 USER ${HOST_USER}
 RUN curl -fsSL https://claude.ai/install.sh | bash \
     && if [ -n "$CC_VERSION" ]; then \
          "${HOME}/.local/bin/claude" update --target "$CC_VERSION"; \
        fi
-USER root
+
+# ── Final image ──────────────────────────────────────────────────
+FROM base
+COPY --from=install-opencode /opt/harness-prefix/opencode/ /usr/local/
+COPY --from=install-pi /opt/harness-prefix/pi/ /usr/local/
+COPY --from=install-codex /opt/harness-prefix/codex/ /usr/local/
+COPY --from=install-vibe /opt/uv-tools/ /opt/uv-tools/
+COPY --from=install-vibe /opt/harness-prefix/vibe/bin/ /usr/local/bin/
+COPY --from=install-claude --chown=${HOST_UID}:${HOST_UID} ${HOST_HOME}/.local/ ${HOST_HOME}/.local/
+ENV OPENCODE_DISABLE_AUTOUPDATE=1
+ENV UV_TOOL_DIR=/opt/uv-tools
+ENV UV_TOOL_BIN_DIR=/usr/local/bin
+ENV VIBE_ENABLE_SYSTEM_TRUST_STORE=true
 ENV DISABLE_AUTOUPDATER=1
+ARG VIBE_VERSION=""
+
+# ── Alpine package updates ──────────────────────────────────────
+# `apk add` does not upgrade a package that a cached layer above already holds,
+# so trust-store and other security fixes would otherwise wait for a --no-cache
+# build. HARNESS_REFRESH changes at most once a day, on `rebuild --refresh`, and
+# on --no-cache. The upgrade sits after the harness installs so that it never
+# invalidates them; later layers are small.
+ARG HARNESS_REFRESH=""
+RUN apk upgrade --no-cache
 
 # vibe.latest is recorded only for unpinned builds: there, resolving an older
 # release shows the newer one is not installable on this image.

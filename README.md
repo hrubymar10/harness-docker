@@ -45,8 +45,9 @@ probe with `HARNESS_DOCKER_REPORT_EXEC_ID=1`, and receive a verified
 `HARNESS_DOCKER_SESSION_END_FD`. Use
 `harness-docker-ctrl shell`, `exec`, `rebuild`, `gc`, or `stop` for shared
 lifecycle operations. Read [Setup](docs/setup.md) before first use.
-`rebuild` upgrades the image's Alpine packages and refreshes the harness CLIs
-while reusing cached base layers; pass `--no-cache` for a full rebuild. Successful builds also tag the image as
+`rebuild` reinstalls only the harness CLIs with a new upstream release and
+upgrades Alpine packages daily (`rebuild --refresh` forces it), reusing cached
+layers otherwise; pass `--no-cache` for a full rebuild. Successful builds also tag the image as
 `harness-docker:latest` for direct external runs.
 
 ## Documentation

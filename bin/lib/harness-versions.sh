@@ -3,6 +3,49 @@
 _HARNESS_VERSION_NAMES=(claude codex pi vibe opencode)
 _HARNESS_VERSION_MANIFEST=/opt/harness-docker/harness-versions
 
+# Latest upstream release of one harness, printed on stdout; empty when it
+# cannot be resolved (offline, registry error, missing tool). Used only as a
+# build cache key. Needs npm and curl on the host; JSON is parsed with jq or,
+# when that is missing, python3. Every lookup is bounded to a few seconds so an
+# offline or captive-portal host falls back quickly. The Claude key is the
+# `latest` release because install.sh with no argument installs that release.
+_harness_json_version() {
+  if command -v jq >/dev/null 2>&1; then jq -r '.info.version // empty' 2>/dev/null
+  else python3 -c 'import json, sys; print(json.load(sys.stdin)["info"]["version"])' 2>/dev/null; fi
+}
+
+resolve_latest_harness_version() {
+  local name="$1" out=""
+  local -a npm_opts=(--fetch-retries=0 --fetch-timeout=10000)
+  case "$name" in
+    claude) out=$(curl -fsS --max-time 10 https://downloads.claude.ai/claude-code-releases/latest 2>/dev/null) ;;
+    codex) out=$(npm view "${npm_opts[@]}" @openai/codex version 2>/dev/null) ;;
+    pi) out=$(npm view "${npm_opts[@]}" @earendil-works/pi-coding-agent version 2>/dev/null) ;;
+    opencode) out=$(npm view "${npm_opts[@]}" opencode-ai version 2>/dev/null) ;;
+    vibe) out=$(curl -fsS --max-time 10 https://pypi.org/pypi/mistral-vibe/json 2>/dev/null | _harness_json_version) ;;
+  esac
+  out=$(printf '%s' "$out" | head -n 1)
+  [[ "$out" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] || out=""
+  printf '%s' "$out"
+}
+
+# Print one NAME=VALUE per line that keys each harness install: its resolved
+# latest version, or, when that cannot be resolved, a value unique to this
+# build so the harness reinstalls as it did before keys existed. A notice for
+# each fallback goes to stderr.
+harness_refresh_build_args() {
+  local build_id="${1:-}" name arg latest
+  for name in claude:CC codex:CODEX pi:PI vibe:VIBE opencode:OPENCODE; do
+    arg="${name#*:}_REFRESH"
+    latest=$(resolve_latest_harness_version "${name%%:*}")
+    if [[ -z "$latest" ]]; then
+      echo "Could not resolve the latest ${name%%:*} version; reinstalling it for this build." >&2
+      latest="unresolved-$build_id"
+    fi
+    printf '%s=%s\n' "$arg" "$latest"
+  done
+}
+
 harness_image_tag() {
   printf '%s' "$1" | sed 's/[^A-Za-z0-9_.-]/-/g; s/^[.-]/v&/'
 }
