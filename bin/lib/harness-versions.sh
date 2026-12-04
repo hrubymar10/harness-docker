@@ -5,24 +5,30 @@ _HARNESS_VERSION_MANIFEST=/opt/harness-docker/harness-versions
 
 # Latest upstream release of one harness, printed on stdout; empty when it
 # cannot be resolved (offline, registry error, missing tool). Used only as a
-# build cache key. Needs npm and curl on the host; JSON is parsed with jq or,
-# when that is missing, python3. Every lookup is bounded to a few seconds so an
+# build cache key. Needs only curl on the host (npm is not used): the npm
+# registry and PyPI answer over HTTP, and the JSON is read with jq or, when
+# that is missing, python3. Every lookup is bounded to ten seconds so an
 # offline or captive-portal host falls back quickly. The Claude key is the
 # `latest` release because install.sh with no argument installs that release.
-_harness_json_version() {
-  if command -v jq >/dev/null 2>&1; then jq -r '.info.version // empty' 2>/dev/null
-  else python3 -c 'import json, sys; print(json.load(sys.stdin)["info"]["version"])' 2>/dev/null; fi
+# Package names must match the ones the Dockerfile installs.
+_harness_json_field() {
+  local field="$1"
+  if command -v jq >/dev/null 2>&1; then jq -r ".$field // empty" 2>/dev/null
+  else python3 -c 'import json, sys
+d = json.load(sys.stdin)
+for k in sys.argv[1].split("."):
+    d = d[k]
+print(d)' "$field" 2>/dev/null; fi
 }
 
 resolve_latest_harness_version() {
-  local name="$1" out=""
-  local -a npm_opts=(--fetch-retries=0 --fetch-timeout=10000)
+  local name="$1" out="" registry=https://registry.npmjs.org
   case "$name" in
     claude) out=$(curl -fsS --max-time 10 https://downloads.claude.ai/claude-code-releases/latest 2>/dev/null) ;;
-    codex) out=$(npm view "${npm_opts[@]}" @openai/codex version 2>/dev/null) ;;
-    pi) out=$(npm view "${npm_opts[@]}" @earendil-works/pi-coding-agent version 2>/dev/null) ;;
-    opencode) out=$(npm view "${npm_opts[@]}" opencode-ai version 2>/dev/null) ;;
-    vibe) out=$(curl -fsS --max-time 10 https://pypi.org/pypi/mistral-vibe/json 2>/dev/null | _harness_json_version) ;;
+    codex) out=$(curl -fsS --max-time 10 "$registry/@openai%2fcodex/latest" 2>/dev/null | _harness_json_field version) ;;
+    pi) out=$(curl -fsS --max-time 10 "$registry/@earendil-works%2fpi-coding-agent/latest" 2>/dev/null | _harness_json_field version) ;;
+    opencode) out=$(curl -fsS --max-time 10 "$registry/opencode-ai/latest" 2>/dev/null | _harness_json_field version) ;;
+    vibe) out=$(curl -fsS --max-time 10 https://pypi.org/pypi/mistral-vibe/json 2>/dev/null | _harness_json_field info.version) ;;
   esac
   out=$(printf '%s' "$out" | head -n 1)
   [[ "$out" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] || out=""

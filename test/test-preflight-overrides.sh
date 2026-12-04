@@ -52,26 +52,19 @@ else
   /bin/date "$@"
 fi
 EOF
-cat > "$TMP/bin/npm" <<'EOF'
-#!/bin/bash
-[[ "${MOCK_OFFLINE:-}" != 1 ]] || exit 1
-case "$*" in
-  *openai/codex*) echo 1.2.3 ;;
-  *pi-coding-agent*) echo 2.0.0 ;;
-  *opencode-ai*) echo 3.1.0 ;;
-  *) exit 1 ;;
-esac
-EOF
 cat > "$TMP/bin/curl" <<'EOF'
 #!/bin/bash
 [[ "${MOCK_OFFLINE:-}" != 1 ]] || exit 1
 case "$*" in
   *claude-code-releases/latest*) echo 4.5.6 ;;
   *pypi.org*) echo '{"info":{"version":"0.7.8"}}' ;;
+  *registry.npmjs.org/@openai%2fcodex/latest*) echo '{"version":"1.2.3"}' ;;
+  *registry.npmjs.org/@earendil-works%2fpi-coding-agent/latest*) echo '{"version":"2.0.0"}' ;;
+  *registry.npmjs.org/opencode-ai/latest*) echo '{"version":"3.1.0"}' ;;
   *) exit 1 ;;
 esac
 EOF
-chmod +x "$TMP/bin/docker" "$TMP/bin/git" "$TMP/bin/date" "$TMP/bin/npm" "$TMP/bin/curl"
+chmod +x "$TMP/bin/docker" "$TMP/bin/git" "$TMP/bin/date" "$TMP/bin/curl"
 export MOCK_LOG="$TMP/docker.log" MOCK_DATE_COUNTER="$TMP/date-counter"
 common=(PATH="$TMP/bin:$PATH" TMPDIR="$TMP/tmp" HARNESS_DOCKER_SKIP_UPDATE_CHECK=1 ALLOWED_BIND_MOUNTS=/allowed HOST_UID=1000 HOST_USER=tester)
 

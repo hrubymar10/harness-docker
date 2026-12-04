@@ -49,8 +49,8 @@ cat > "$TMP/bin/getconf" <<'EOF'
 printf '%s\n' "$MOCK_GETCONF"
 EOF
 # Version lookups must never reach the network from a test.
-for tool in npm curl; do printf '#!/bin/bash\nexit 1\n' > "$TMP/bin/$tool"; done
-chmod +x "$TMP/bin/docker" "$TMP/bin/git" "$TMP/bin/uname" "$TMP/bin/getconf" "$TMP/bin/npm" "$TMP/bin/curl"
+printf '#!/bin/bash\nexit 1\n' > "$TMP/bin/curl"
+chmod +x "$TMP/bin/docker" "$TMP/bin/git" "$TMP/bin/uname" "$TMP/bin/getconf" "$TMP/bin/curl"
 export MOCK_LOG="$TMP/docker.log"
 common=(PATH="$TMP/bin:$PATH" HOME="$TMP/home" HOST_HOME="$TMP/home" HOST_USER=tester HOST_UID=1000
   HARNESS_DOCKER_SKIP_UPDATE_CHECK=1 ALLOWED_BIND_MOUNTS=/allowed

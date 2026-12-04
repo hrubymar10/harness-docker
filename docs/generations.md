@@ -10,7 +10,7 @@ health checks, then atomically switches the pointer. Existing sessions remain on
 the retired generation and new sessions enter the replacement. `start` and
 `build-image` reuse cached layers by default. Before each build the controller
 resolves every harness's latest upstream release on the host (npm registry,
-PyPI, and the Claude Code release feed) and passes it as that harness's
+PyPI, and the Claude Code release feed, all over HTTP) and passes it as that harness's
 `CC_REFRESH`, `CODEX_REFRESH`, `PI_REFRESH`, `VIBE_REFRESH`, or
 `OPENCODE_REFRESH` build arg. A harness reinstalls only when its own key (or a
 `*_VERSION` pin) changes, so a rebuild with nothing new reuses every harness
@@ -20,10 +20,10 @@ Dockerfile stage (npm harnesses under a private prefix merged into
 would otherwise reinstall every harness after the changed one. The install
 still takes the newest installable release, so Vibe keeps falling back to an
 older wheel when the newest one has none for this image. If a version cannot be
-resolved (for example offline, or without npm or curl on the host), a notice
+resolved (for example offline, or without curl on the host), a notice
 is printed and that harness is keyed to a value unique to the build, so it
-reinstalls on every build as it did before keys existed. The lookups need `npm`
-and `curl` on the host, plus `jq` or `python3` to read the PyPI answer, and
+reinstalls on every build as it did before keys existed. The lookups need only
+`curl` on the host (no npm), plus `jq` or `python3` to read the JSON answers, and
 each is bounded to about ten seconds. The Claude key is the `latest` release,
 which is what the installer installs when no version is given.
 
