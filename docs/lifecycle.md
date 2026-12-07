@@ -80,9 +80,14 @@ nothing, exits 126, and asks for `bin/harness-docker-ctrl rebuild`.
 - `HARNESS_DOCKER_EXIT_MARKER`, when set, must be an absolute path inside the
   current directory, or the launcher refuses it. The launcher never writes or
   removes it; the command does.
-- `HARNESS_DOCKER_FORWARD_ENV`, `<HARNESS>_LAUNCH_FLAGS`, and the terminal
-  identity variables are ignored, even when `config/.env` sets them. Only the
-  session variables go into the container. The mode is chosen from the
+- `HARNESS_DOCKER_FORWARD_ENV` works as for a harness session (same name
+  checks, refusals, and 64-name limit), but only the launcher's own environment
+  counts: neither the list nor the value of a variable it names is taken from
+  `config/.env`, also when the launcher is started through
+  `harness-docker-ctrl exec`. A name the launcher itself sets before it reads
+  the list (`SCRIPT_DIR`, `HARNESS`, `HARNESS_DOCKER_ROOT`, and the like)
+  carries the launcher's value, as it does in a harness session. `<HARNESS>_LAUNCH_FLAGS` and the terminal identity variables
+  are ignored, even when `config/.env` sets them. The mode is chosen from the
   launcher's own environment, so `config/.env` cannot switch it on.
 
 With `HARNESS_DOCKER_REPORT_EXEC_ID=1`, a launch (harness or command) prints
@@ -186,7 +191,7 @@ about the grace plus 2 seconds at worst, plus the time its cleanup needs.
 Such a program can tell what its launcher does: with
 `HARNESS_DOCKER_PRINT_FEATURES=1` the launcher prints its features one per line
 (`forward_env` for the forwarding above, `stop_on_signal` for the signal
-handling, `run_command` for the command mode, `turn_activity` for the exec
+handling, `run_command` for the command mode, `run_command_forward_env` for a command mode that honours `HARNESS_DOCKER_FORWARD_ENV`, `turn_activity` for the exec
 ID and probe above, and `session_end_report` for the session end line above; `claude-docker` also prints `claude_home_shared`, which says the
 container works in the host's Claude configuration directory, mounted at the
 same path, so a session made on either side can be continued on the other;

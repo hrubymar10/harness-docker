@@ -282,11 +282,11 @@ unset HELPER_DONE
 
 case_begin "A command run starts no harness"
 # A command run starts no harness: it streams stdout and stderr, reads no input,
-# passes its exit status through, and gets only the session variables, whatever
-# the caller or config/.env lists for forwarding. The launcher never touches the marker.
+# passes its exit status through, and gets the session variables plus the
+# variables the caller lists for forwarding (never config/.env's list). The launcher never touches the marker.
 export DOCKER_LOG="$TMP/docker.log" HARNESS_PID_FILE="$TMP/harness-command.pid"
 project="$TMP/work/project"; mkdir -p "$project/sub"
-printf 'HARNESS_DOCKER_FORWARD_ENV=FWD_SECRET\nCLAUDE_LAUNCH_FLAGS=--bogus\n' > "$ENV_FILE"
+printf 'HARNESS_DOCKER_FORWARD_ENV=SUPERVISOR_AGENT_KEY\nCLAUDE_LAUNCH_FLAGS=--bogus\n' > "$ENV_FILE"
 : > "$DOCKER_LOG"; rm -f "$TMP/err"
 status=0
 out=$(cd "$project"; SUPERVISOR_AGENT_KEY=agent-key-value FWD_SECRET=fwd-value HARNESS_DOCKER_FORWARD_ENV=FWD_SECRET \
@@ -297,15 +297,82 @@ rm -f "$ENV_FILE"
 [[ "$status" == 7 ]] || { echo "command exited $status, not 7" >&2; exit 1; }
 # BSD wc pads its count, so the command strips it; mktemp directories may sit behind a symlink
 # (macOS /var is /private/var) and pwd inside the command reports the physical path.
-[[ "$out" == $'out-line\ninput=0\n'"$(cd "$project/sub" && pwd -P)" ]] || { echo "unexpected command output: $out" >&2; exit 1; }
+[[ "$out" == $'out-line\ninput=0\nFWD_SECRET=fwd-value\n'"$(cd "$project/sub" && pwd -P)" ]] || { echo "unexpected command output: $out" >&2; exit 1; }
 [[ "$(cat "$TMP/err")" == err-line ]]
 [[ ! -e "$project/.marker" && ! -e "$HARNESS_PID_FILE" ]]
 [[ -z "$(session_pidfile)" ]]
 grep -q -- "-e HARNESS_DOCKER_RUN_COMMAND " "$DOCKER_LOG"
 grep -q -- "-w $project/sub " "$DOCKER_LOG"
-for unwanted in 'echo out-line' agent-key-value fwd-value FWD_SECRET SUPERVISOR_AGENT_KEY --bogus ' -t ' ' -i '; do
+grep -q -- " -e FWD_SECRET " "$DOCKER_LOG"
+for unwanted in 'echo out-line' agent-key-value fwd-value SUPERVISOR_AGENT_KEY --bogus ' -t ' ' -i '; do
   if grep -q -e "$unwanted" "$DOCKER_LOG"; then echo "docker saw '$unwanted' for a command" >&2; exit 1; fi
 done
+# The forward list and the values it names come from the caller alone: a
+# config/.env list or value is ignored, groups of variables are forwarded
+# whole, and the refusals of a harness session apply.
+printf 'HARNESS_DOCKER_FORWARD_ENV=ENV_ONLY_VAR,GIT_CONFIG_COUNT\nENV_ONLY_VAR=from-env-file\nGIT_CONFIG_VALUE_0=from-env-file\nEMPTY_ONE=from-env-file\n' > "$ENV_FILE"
+: > "$DOCKER_LOG"
+out=$(cd "$project"; env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=caller-value EMPTY_ONE= \
+  HARNESS_DOCKER_FORWARD_ENV='GIT_CONFIG_COUNT,GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0, EMPTY_ONE' \
+  HARNESS_DOCKER_RUN_COMMAND='env | grep -E "^(GIT_CONFIG_[A-Z_0-9]*|ENV_ONLY_VAR|EMPTY_ONE)=" | sort' "$ROOT/bin/claude-docker")
+[[ "$out" == $'EMPTY_ONE=\nGIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=user.name\nGIT_CONFIG_VALUE_0=caller-value' ]] || { echo "unexpected forwarded variables: $out" >&2; exit 1; }
+grep -q -- " -e GIT_CONFIG_COUNT -e GIT_CONFIG_KEY_0 -e GIT_CONFIG_VALUE_0 -e EMPTY_ONE " "$DOCKER_LOG"
+# Without a caller list, config/.env's list forwards nothing to a command.
+: > "$DOCKER_LOG"
+out=$(cd "$project"; env GIT_CONFIG_COUNT=1 HARNESS_DOCKER_RUN_COMMAND='env | grep -E "^(GIT_CONFIG_COUNT|ENV_ONLY_VAR)=" || true' "$ROOT/bin/claude-docker")
+[[ -z "$out" ]] || { echo "config/.env forwarded to a command: $out" >&2; exit 1; }
+if grep -q -- "GIT_CONFIG_COUNT\|ENV_ONLY_VAR" "$DOCKER_LOG"; then echo "docker saw a variable from config/.env's list" >&2; exit 1; fi
+rm -f "$ENV_FILE"
+# A readonly shell variable can be listed, and a listed name the caller leaves
+# unset is not forwarded and does not discard a launcher setting from config/.env.
+printf 'HOST_USER=envfileuser\n' > "$ENV_FILE"
+: > "$DOCKER_LOG"; status=0
+(cd "$project"; env -u HARNESS_DOCKER_USER -u HOST_USER HARNESS_DOCKER_FORWARD_ENV='UID HOST_USER' HARNESS_DOCKER_RUN_COMMAND='echo hi' "$ROOT/bin/claude-docker" >/dev/null 2>"$TMP/err") || status=$?
+[[ "$status" == 0 ]] || { echo "UID in the list failed a command: $(cat "$TMP/err")" >&2; exit 1; }
+grep -q -- " -e UID " "$DOCKER_LOG"
+if grep -q -- "-e HOST_USER" "$DOCKER_LOG"; then echo "an unset listed name was forwarded" >&2; exit 1; fi
+grep -q -- "-u envfileuser " "$DOCKER_LOG" || { echo "config/.env HOST_USER was discarded" >&2; exit 1; }
+rm -f "$ENV_FILE"
+# A name the launcher also uses as a variable (name, status) still carries the
+# caller's value, and config/.env cannot reach launcher variables, but can still
+# set a proxy variable.
+printf '_hd_cmd_flags=--privileged\n_hd_names=PATH\nstatus=x\ncommand_env=--privileged\nhttp_proxy=http://proxy.invalid\n' > "$ENV_FILE"
+: > "$DOCKER_LOG"
+out=$(cd "$project"; env name=caller-name status=caller-status lower_name=caller-value HARNESS_DOCKER_FORWARD_ENV='name status lower_name' \
+  HARNESS_DOCKER_RUN_COMMAND='echo "name=$name status=$status lower_name=$lower_name"; echo "path=$PATH"' "$ROOT/bin/claude-docker" 2>"$TMP/err")
+[[ "$out" == "name=caller-name status=caller-status lower_name=caller-value"$'\n'path=* ]] || { echo "launcher-named variables not forwarded: $out" >&2; exit 1; }
+grep -q -- " -e name -e status -e lower_name " "$DOCKER_LOG"
+if grep -q -- "--privileged\|-e PATH" "$DOCKER_LOG"; then echo "config/.env reached a launcher variable" >&2; exit 1; fi
+rm -f "$ENV_FILE"
+# The controller loads config/.env before it execs the launcher: its list and
+# values must not look like the caller's.
+printf 'HARNESS_DOCKER_FORWARD_ENV=ENV_ONLY_VAR,GIT_CONFIG_COUNT\nENV_ONLY_VAR=from-env-file\nEMPTY_ONE=from-env-file\nGIT_CONFIG_COUNT=9\n' > "$ENV_FILE"
+: > "$DOCKER_LOG"
+out=$(cd "$project"; env EMPTY_ONE= HARNESS_DOCKER_FORWARD_ENV='EMPTY_ONE' \
+  HARNESS_DOCKER_RUN_COMMAND='env | grep -E "^(GIT_CONFIG_COUNT|ENV_ONLY_VAR|EMPTY_ONE)=" | sort' "$ROOT/bin/harness-docker-ctrl" exec claude)
+[[ "$out" == "EMPTY_ONE=" ]] || { echo "ctrl exec forwarded config/.env's list: $out" >&2; exit 1; }
+: > "$DOCKER_LOG"
+out=$(cd "$project"; env HARNESS_DOCKER_RUN_COMMAND='env | grep -E "^(GIT_CONFIG_COUNT|ENV_ONLY_VAR)=" || true' "$ROOT/bin/harness-docker-ctrl" exec claude)
+[[ -z "$out" ]] || { echo "ctrl exec: config/.env list reached a command: $out" >&2; exit 1; }
+rm -f "$ENV_FILE"
+# A listed name that is one of the controller's own variables is left alone,
+# and a launcher-state (_hd_) name is refused.
+: > "$DOCKER_LOG"
+out=$(cd "$project"; env HARNESS_DOCKER_FORWARD_ENV='SCRIPT_DIR,CONFIG_DIR' HARNESS_DOCKER_RUN_COMMAND='echo ran' "$ROOT/bin/harness-docker-ctrl" exec claude)
+[[ "$out" == ran ]] || { echo "ctrl exec with its own variable names: $out" >&2; exit 1; }
+for bad in _hd_names _hd_fwd_values; do
+  : > "$DOCKER_LOG"; status=0
+  (cd "$project"; env "$bad=x" HARNESS_DOCKER_FORWARD_ENV="$bad" HARNESS_DOCKER_RUN_COMMAND='echo hi' "$ROOT/bin/harness-docker-ctrl" exec claude >/dev/null 2>"$TMP/err") || status=$?
+  [[ "$status" != 0 ]] && grep -q '_hd_' "$TMP/err" && [[ ! -s "$DOCKER_LOG" ]] || { echo "command forwarded '$bad'" >&2; exit 1; }
+done
+for bad in 'BAD-NAME' 'PATH' 'HARNESS_DOCKER_USER' 'CLAUDE_CONFIG_DIR' 'LD_PRELOAD' 'SSH_AUTH_SOCK'; do
+  : > "$DOCKER_LOG"; status=0
+  (cd "$project"; env HARNESS_DOCKER_FORWARD_ENV="$bad" HARNESS_DOCKER_RUN_COMMAND='echo hi' "$ROOT/bin/claude-docker" >/dev/null 2>"$TMP/err") || status=$?
+  [[ "$status" != 0 ]] && grep -q 'HARNESS_DOCKER_FORWARD_ENV' "$TMP/err" && [[ ! -s "$DOCKER_LOG" ]] || { echo "command forwarded '$bad'" >&2; exit 1; }
+done
+too_many=$(printf 'V%s ' $(seq 1 65)); : > "$DOCKER_LOG"; status=0
+(cd "$project"; env HARNESS_DOCKER_FORWARD_ENV="$too_many" HARNESS_DOCKER_RUN_COMMAND='echo hi' "$ROOT/bin/claude-docker" >/dev/null 2>"$TMP/err") || status=$?
+[[ "$status" != 0 ]] && grep -q 'at most 64' "$TMP/err" && [[ ! -s "$DOCKER_LOG" ]] || { echo "65 names were accepted for a command" >&2; exit 1; }
 # A command killed by a signal reports 128 plus its number; an empty directory means the checkout.
 status=0
 (cd "$project"; HARNESS_DOCKER_RUN_COMMAND='kill -9 $$' HARNESS_DOCKER_CWD='' "$ROOT/bin/claude-docker") || status=$?
@@ -823,7 +890,7 @@ fi
 case_begin "The probe tells a supervisor that this launcher stops its session on a signal"
 # The probe tells a supervisor that this launcher stops its session on a signal.
 HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version | grep -qx stop_on_signal
-for feature in run_command turn_activity session_end_report; do
+for feature in run_command run_command_forward_env turn_activity session_end_report; do
   HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version | grep -qx "$feature"
 done
 echo "session stop tests passed"

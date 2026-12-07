@@ -78,16 +78,17 @@ user's temporary files to sandbox processes.
   how the container starts or finds programs, or that would redirect a harness
   with a shared home (Claude Code, Codex) away from its mounted state directory.
 - A command run (`HARNESS_DOCKER_RUN_COMMAND`) gets a narrower environment than
-  a harness session: only the session variables and the command's own name
-  reach `docker exec`. `HARNESS_DOCKER_FORWARD_ENV`, launch flags, and the
-  terminal identity are ignored, so a supervisor's secrets and agent keys cannot
-  reach it, even when `config/.env` lists them. `config/.env` cannot turn the
-  mode on or change what it runs. The command has the same rights as a harness
-  session in that container. Its working directory must stay inside the
-  checkout by path (`..` is refused; a symlink inside the checkout is not
-  resolved or checked), and the exit marker must lie inside the checkout. The
-  exec-ID probe reads the container's process table read-only and can only
-  report whether a descendant exists.
+  a harness session: the session variables, the command's own name, and the
+  variables the caller itself lists in `HARNESS_DOCKER_FORWARD_ENV` reach
+  `docker exec`. Launch flags and the terminal identity are ignored, and the
+  list and the values it names are never taken from `config/.env`, so a
+  supervisor's secrets and agent keys reach it only when the caller names
+  them. `config/.env` cannot turn the mode on or change what it runs. The
+  command has the same rights as a harness session in that container. Its
+  working directory must stay inside the checkout by path (`..` is refused; a
+  symlink inside the checkout is not resolved or checked), and the exit marker
+  must lie inside the checkout. The exec-ID probe reads the container's process
+  table read-only and can only report whether a descendant exists.
 - A session end report (`HARNESS_DOCKER_SESSION_END_FD`) goes only to the fd
   the launcher's caller names, which the launcher closes in the session's
   `docker exec` and in every detached child, so a harness session cannot write

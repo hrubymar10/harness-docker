@@ -18,7 +18,16 @@ _load_harness_env() {
     [[ -z "${line//[[:space:]]/}" ]] && continue
     key="${line%%=*}"
     value="${line#*=}"
+    # Upper-case names and the usual lower-case proxy names only: the
+    # launcher's own shell variables are lower case, and exporting one of those
+    # would let this file reach them.
     [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    case "$key" in
+      http_proxy|https_proxy|no_proxy|all_proxy|ftp_proxy) ;;
+      *[abcdefghijklmnopqrstuvwxyz]*)
+        continue
+        ;;
+    esac
     if [[ "$value" == '"'*'"' ]]; then value="${value#\"}"; value="${value%\"}"
     elif [[ "$value" == "'"*"'" ]]; then value="${value#\'}"; value="${value%\'}"; fi
     [[ -n "${!key:-}" ]] || export "$key=$value"
@@ -75,7 +84,7 @@ _die() {
 # harness instead, and prints no feature. The codex probe also reads the running
 # container's configuration (see _print_codex_home), read-only.
 # Features of one harness's launcher only (HARNESS_EXTRA_FEATURES in harness.sh) follow them.
-HARNESS_DOCKER_FEATURES=(forward_env stop_on_signal run_command turn_activity session_end_report)
+HARNESS_DOCKER_FEATURES=(forward_env stop_on_signal run_command run_command_forward_env turn_activity session_end_report)
 
 # HARNESS_DOCKER_FORWARD_ENV lists host variables, separated by whitespace or
 # commas, to hand to the harness for this one session. Only the names reach
@@ -103,6 +112,10 @@ _forwarded_env_flags() {
       return 1
     }
     case "$name" in
+      _hd_*)
+        _die "HARNESS_DOCKER_FORWARD_ENV: '$name' cannot be forwarded: the launcher keeps its own state in _hd_ variables."
+        return 1
+        ;;
       "$HARNESS_SESSION_ENV"|HARNESS_DOCKER_*|DOCKER_*|SSH_*|LD_*|DYLD_*|PATH|HOME|USER|LOGNAME|SHELL|IFS|ENV|BASH_ENV|TERM|TERM_PROGRAM|TERM_PROGRAM_VERSION|LC_TERMINAL|LC_TERMINAL_VERSION)
         _die "HARNESS_DOCKER_FORWARD_ENV: '$name' cannot be forwarded."
         return 1
@@ -122,6 +135,58 @@ _forwarded_env_flags() {
     [[ -n "${!name+x}" ]] || continue
     forward_env_flags+=(-e "$name")
   done
+}
+
+# The caller's forward list for a command run (see docs/lifecycle.md): the
+# names and values of the listed variables that are set, read before any
+# launcher variable or config/.env can change them. The values come from the
+# exported environment (printenv), never from a shell variable lookup, which a
+# launcher variable of the same name would shadow. An upper-case name that is
+# set but not exported, such as UID, counts as set, as it does in a session.
+# Only names shaped like variables are kept, at most 64; _forwarded_env_flags
+# refuses the rest later. The launcher's state here lives in _hd_ prefixed
+# variables, and _forwarded_env_flags refuses a forwarded name with that prefix.
+_hd_names=(); _hd_values=()
+_snapshot_forward_env() {
+  local _hd_parsed _hd_count _hd_n _hd_v
+  _hd_names=(); _hd_values=()
+  [[ -n "${HARNESS_DOCKER_RUN_COMMAND+x}" ]] || return 0
+  _hd_parsed=()
+  IFS=$' ,\t' read -r -a _hd_parsed <<< "$(printf '%s' "${HARNESS_DOCKER_FORWARD_ENV-}" | tr '\n' ' ')" || true
+  _hd_count=0
+  for _hd_n in ${_hd_parsed[@]+"${_hd_parsed[@]}"}; do
+    [[ "$_hd_n" =~ ^[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_][ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0-9_]*$ ]] || continue
+    _hd_count=$((_hd_count + 1))
+    ((_hd_count <= 64)) || break
+    # printenv ends the value with a newline; the x keeps $( ) from eating more.
+    if _hd_v=$(printenv "$_hd_n" && printf x); then
+      _hd_v="${_hd_v%x}"; _hd_v="${_hd_v%$'\n'}"
+    elif [[ "$_hd_n" =~ ^[ABCDEFGHIJKLMNOPQRSTUVWXYZ_][ABCDEFGHIJKLMNOPQRSTUVWXYZ0-9_]*$ && -n "${!_hd_n+x}" ]]; then
+      _hd_v="${!_hd_n}"
+    else
+      continue
+    fi
+    _hd_names+=("$_hd_n"); _hd_values+=("$_hd_v")
+  done
+}
+
+# Runs in the background job that becomes `docker exec`: it hands the snapshot
+# to the docker client's environment, which `-e NAME` reads, whatever shell
+# variable of the same name the launcher has. A readonly variable (UID) that
+# already has the value is only marked for export.
+_container_exec_forwarding() {
+  local _hd_i=0 _hd_n
+  for _hd_n in ${_hd_names[@]+"${_hd_names[@]}"}; do
+    if [[ "${!_hd_n-}" != "${_hd_values[_hd_i]}" || -z "${!_hd_n+x}" ]]; then
+      export "$_hd_n=${_hd_values[_hd_i]}"
+    else
+      # A bare export marks an unexported or readonly variable (UID) too.
+      # shellcheck disable=SC2163  # exports the variable that _hd_n names
+      export "$_hd_n"
+    fi
+    _hd_i=$((_hd_i + 1))
+  done
+  _container_exec_bg "$@"
 }
 
 # Prints codex_home=<path> for the running container's CODEX_HOME, so a caller
@@ -492,7 +557,7 @@ _end_signalled_session() {
   exit $((128 + $(kill -l "$received_signal")))
 }
 
-harness_main() {
+_harness_main() {
   local script_path derived_harness container_id generation status workdir mounts mounted source_path
   local docker_user session_id exit_code launch_flags_variable launch_flags_was_set
   local launch_flags_host_value relay_port exec_pid received_signal
@@ -535,6 +600,15 @@ harness_main() {
     command_marker="${HARNESS_DOCKER_EXIT_MARKER:-}"
     _validate_run_command "$command_cwd" "$command_marker" "$(pwd)" || return 1
   fi
+  # A command's forward list and the values it names come from the caller
+  # only, read by _snapshot_forward_env before any launcher variable existed
+  # and before config/.env. The list is checked here, while it is still the
+  # caller's; a name the caller left unset is not in the snapshot.
+  if [[ -n "$command_mode" ]]; then
+    _forwarded_env_flags || return 1
+    forward_env_flags=()
+    for name in ${_hd_names[@]+"${_hd_names[@]}"}; do forward_env_flags+=(-e "$name"); done
+  fi
   launch_flags_variable="$(printf '%s' "$HARNESS" | tr '[:lower:]' '[:upper:]')_LAUNCH_FLAGS"
   launch_flags_was_set="${!launch_flags_variable+x}"
   launch_flags_host_value="${!launch_flags_variable-}"
@@ -549,8 +623,8 @@ harness_main() {
   if [[ -n "$end_fd_was_set" ]]; then export HARNESS_DOCKER_SESSION_END_FD="$end_fd_value"; else unset HARNESS_DOCKER_SESSION_END_FD; fi
   if [[ -n "$grace_was_set" ]]; then export HARNESS_DOCKER_STOP_GRACE="$grace_value"; else unset HARNESS_DOCKER_STOP_GRACE; fi
   if [[ -n "$command_mode" ]]; then
-    # A command gets the session variables and nothing else.
-    forward_env_flags=()
+    # A command gets the session variables and the caller's own forward list
+    # (see above); no launch flags.
     HARNESS_LAUNCH_FLAGS=()
   else
     _apply_launch_flags_override
@@ -701,7 +775,7 @@ harness_main() {
   fi
   set +e
   if [[ -n "$command_mode" ]]; then exec 5</dev/null; else exec 5<&0; fi
-  _container_exec_bg exec ${docker_flags[@]+"${docker_flags[@]}"} \
+  _container_exec_forwarding exec ${docker_flags[@]+"${docker_flags[@]}"} \
     ${terminal_env[@]+"${terminal_env[@]}"} \
     ${forward_env_flags[@]+"${forward_env_flags[@]}"} \
     ${command_env[@]+"${command_env[@]}"} \
@@ -726,4 +800,11 @@ harness_main() {
   run_session_cleanup "$container_id" "$session_id" "$generation" "$docker_user"
   trap - TERM INT HUP
   return "$exit_code"
+}
+
+# The launchers call this. The forward list is read before _harness_main
+# declares its variables.
+harness_main() {
+  _snapshot_forward_env
+  _harness_main "$@"
 }

@@ -80,6 +80,7 @@ lint: ## Run shell syntax checks and shellcheck when available
 	if (($${#files[@]})); then \
 		bash -n "$${files[@]}"; \
 		LC_ALL=C awk -f scripts/check-case-in-substitution.awk "$${files[@]}"; \
+		LC_ALL=C awk -f scripts/check-case-letter-ranges.awk "$${files[@]}"; \
 		if command -v shellcheck >/dev/null 2>&1; then shellcheck "$${files[@]}"; fi; \
 	fi
 

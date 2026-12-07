@@ -190,9 +190,55 @@ normalize_env_key() {
   printf '%s\n' "$key"
 }
 
+# A command run (HARNESS_DOCKER_RUN_COMMAND) takes its forward list and the
+# values it names from the caller alone, and this file's lines are exported to
+# the launcher as if they were the caller's. So the caller's list and the state
+# of each name it lists are read first, and put back after the file is loaded.
+_hd_fwd_names=(); _hd_fwd_values=(); _hd_fwd_list=""; _hd_fwd_list_set=""; _hd_exported=()
+snapshot_command_forward_env() {
+  local _hd_parsed _hd_count _hd_n _hd_v
+  _hd_fwd_names=(); _hd_fwd_values=(); _hd_exported=()
+  [[ -n "${HARNESS_DOCKER_RUN_COMMAND+x}" ]] || return 0
+  _hd_fwd_list_set="${HARNESS_DOCKER_FORWARD_ENV+x}"; _hd_fwd_list="${HARNESS_DOCKER_FORWARD_ENV-}"
+  _hd_parsed=()
+  IFS=$' ,\t' read -r -a _hd_parsed <<< "${_hd_fwd_list//$'\n'/ }" || true
+  _hd_count=0
+  for _hd_n in ${_hd_parsed[@]+"${_hd_parsed[@]}"}; do
+    [[ "$_hd_n" =~ ^[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_][ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0-9_]*$ && "$_hd_n" != _hd_* ]] || continue
+    _hd_count=$((_hd_count + 1))
+    ((_hd_count <= 64)) || break
+    if _hd_v=$(printenv "$_hd_n" && printf x); then
+      _hd_v="${_hd_v%x}"; _hd_fwd_values+=("${_hd_v%$'\n'}")
+    else
+      _hd_fwd_values+=("")
+      _hd_n="$_hd_n="  # marks a name the caller left unset
+    fi
+    _hd_fwd_names+=("$_hd_n")
+  done
+}
+restore_command_forward_env() {
+  local _hd_i=0 _hd_n _hd_k _hd_was_exported
+  [[ -n "${HARNESS_DOCKER_RUN_COMMAND+x}" ]] || return 0
+  if [[ -n "$_hd_fwd_list_set" ]]; then export HARNESS_DOCKER_FORWARD_ENV="$_hd_fwd_list"; else unset HARNESS_DOCKER_FORWARD_ENV; fi
+  for _hd_n in ${_hd_fwd_names[@]+"${_hd_fwd_names[@]}"}; do
+    if [[ "$_hd_n" == *= ]]; then
+      # Unset only what this file exported; a variable the controller keeps
+      # for itself (SCRIPT_DIR, CONFIG_DIR) is not the caller's to remove.
+      _hd_n="${_hd_n%=}"
+      for _hd_k in ${_hd_exported[@]+"${_hd_exported[@]}"}; do
+        [[ "$_hd_k" != "$_hd_n" ]] || unset "$_hd_n"
+      done
+    elif [[ "$(printenv "$_hd_n" || true)" != "${_hd_fwd_values[_hd_i]}" ]]; then
+      export "$_hd_n=${_hd_fwd_values[_hd_i]}" 2>/dev/null || true
+    fi
+    _hd_i=$((_hd_i + 1))
+  done
+}
+
 load_env_file() {
   local line key val
   [[ -f "$CONFIG_DIR/.env" ]] || return 0
+  snapshot_command_forward_env
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ "$line" =~ ^[[:space:]]*# || -z "${line//[[:space:]]/}" || "$line" != *=* ]] && continue
     key=$(normalize_env_key "${line%%=*}")
@@ -200,8 +246,15 @@ load_env_file() {
     val="${line#*=}"
     if [[ "$val" == '"'*'"' ]]; then val="${val#\"}"; val="${val%\"}"
     elif [[ "$val" == "'"*"'" ]]; then val="${val#\'}"; val="${val%\'}"; fi
-    [[ -n "${!key:-}" ]] || export "$key=$val"
+    case "$key" in
+      http_proxy|https_proxy|no_proxy|all_proxy|ftp_proxy) ;;
+      *[abcdefghijklmnopqrstuvwxyz]*)
+        continue
+        ;;
+    esac
+    [[ -n "${!key:-}" ]] || { export "$key=$val"; _hd_exported+=("$key"); }
   done < "$CONFIG_DIR/.env"
+  restore_command_forward_env
 }
 
 require_absolute_dir() {

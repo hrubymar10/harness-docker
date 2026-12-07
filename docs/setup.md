@@ -23,7 +23,10 @@ The setup scripts also:
 Only mount paths and configuration that sandboxed processes may read. Machine
 specific configuration belongs in ignored files under `config/`. Copy
 [`config/.env.example`](../config/.env.example) to the ignored `config/.env`
-only when automatic host detection needs an override.
+only when automatic host detection needs an override. Only upper-case
+variable names (`A-Z`, digits, `_`) and the proxy variables `http_proxy`,
+`https_proxy`, `no_proxy`, `all_proxy` and `ftp_proxy` are read from it. Any
+other lower-case key is skipped silently.
 
 ## Harness state and authentication
 
