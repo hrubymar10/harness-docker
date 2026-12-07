@@ -16,6 +16,14 @@ chown "$HOST_USER:$HOST_USER" \
   "$OPENCODE_CONFIG_DIR" "$OPENCODE_DATA_DIR" \
   2>/dev/null || true
 
+# A mounted $CARGO_HOME/registry or /git makes Docker create the parent as root;
+# cargo must own the directory itself to write its caches and installs. Only the
+# directory is chowned, never the mounted host subdirectories.
+if [[ -n "${CARGO_HOME:-}" ]]; then
+  mkdir -p "$CARGO_HOME"
+  chown "$HOST_USER:$HOST_USER" "$CARGO_HOME" 2>/dev/null || true
+fi
+
 if [[ -n "${PI_PACKAGE_DIR:-}" ]]; then
   mkdir -p "$PI_PACKAGE_DIR"
   chown "$HOST_USER:$HOST_USER" "$PI_PACKAGE_DIR" 2>/dev/null || true

@@ -46,10 +46,12 @@ services:
         HOST_UID: ${HOST_UID}
         HOST_USER: ${HOST_USER}
         HOST_HOME: ${HOST_HOME}
-        GO_VERSION: ${GO_VERSION}
+        GO_VERSION: ${GO_VERSION:-}
+        RUST_VERSION: ${RUST_VERSION:-}
         CONTAINER_SHELL: ${CONTAINER_SHELL:-/bin/bash}
         EXTRA_PACKAGES: ${EXTRA_PACKAGES:-}
         EXTRA_GO_PACKAGES: ${EXTRA_GO_PACKAGES:-}
+        EXTRA_CARGO_PACKAGES: ${EXTRA_CARGO_PACKAGES:-}
         EXTRA_NPM_PACKAGES: ${EXTRA_NPM_PACKAGES:-}
         HARNESS_REFRESH: ${HARNESS_REFRESH:-}
         CC_VERSION: ${CC_VERSION:-}
@@ -65,7 +67,6 @@ services:
       - ${VIBE_HOME_HOST}:${VIBE_HOME_HOST}
       - ${OPENCODE_CONFIG_DIR_HOST}:${OPENCODE_CONFIG_DIR_HOST}
       - ${OPENCODE_DATA_DIR_HOST}:${OPENCODE_DATA_DIR_HOST}
-      - ${GOPATH}/pkg:${HOST_HOME}/go/pkg
       - ./gpg-keys:/run/gpg-keys:ro
       - ./config/harness-notifier:/usr/local/bin/harness-notifier:ro
       - ./config/custom-bin:/usr/local/custom-bin:ro

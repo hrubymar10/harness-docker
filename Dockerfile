@@ -52,26 +52,8 @@ RUN if [ -n "$EXTRA_PACKAGES" ]; then apk add --no-cache $EXTRA_PACKAGES; fi
 # ── uv / uvx (Python package runner) ────────────────────────────────
 RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
 
-# ── Go + gopls ────────────────────────────────────────────────────
-ARG GO_VERSION=go1.26.0
-COPY scripts/go-install.sh /tmp/go-install.sh
-RUN chmod +x /tmp/go-install.sh && /tmp/go-install.sh "${GO_VERSION}" \
-    && rm /tmp/go-install.sh \
-    && export PATH="/usr/local/go/bin:${PATH}" \
-    && go install golang.org/x/tools/gopls@latest \
-    && cp /root/go/bin/gopls /usr/local/bin/gopls \
-    && rm -rf /root/go /root/.cache/go-build
-ENV PATH="/usr/local/go/bin:${PATH}"
-
-# ── Extra user-specified Go packages (no Dockerfile edit needed) ──
-ARG EXTRA_GO_PACKAGES=""
-RUN if [ -n "$EXTRA_GO_PACKAGES" ]; then \
-      set -e; \
-      for pkg in $EXTRA_GO_PACKAGES; do \
-        env GOBIN=/usr/local/bin go install "$pkg"; \
-      done; \
-      rm -rf /root/go /root/.cache/go-build; \
-    fi
+# Toolchain locations; the host-mirrored bin directories below stay ahead of them.
+ENV PATH="/usr/local/go/bin:/usr/local/cargo/bin:${PATH}"
 
 # ── Terraform + Terragrunt ────────────────────────────────────────
 RUN ARCH=$(uname -m) \
@@ -105,6 +87,55 @@ RUN if [ -n "$EXTRA_NPM_PACKAGES" ]; then npm install -g $EXTRA_NPM_PACKAGES; fi
 ENV NODE_PATH=/usr/local/lib/node_modules
 ENV PATH="${HOST_HOME}/.local/bin:/usr/local/custom-bin:${PATH}"
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false
+
+# ── Language toolchains ──────────────────────────────────────────
+# Each toolchain builds in its own stage under /out, keyed by its version build
+# arg, so turning one on or off or changing its version rebuilds only that stage
+# and the final copy. An empty version means the toolchain is off, and the stage
+# produces stub commands that explain how to enable it (skipping any command
+# that EXTRA_PACKAGES already provides). The stages are separate
+# from `base` so that they do not invalidate the harness installs below.
+
+FROM base AS install-go
+ARG GO_VERSION=""
+ARG EXTRA_GO_PACKAGES=""
+COPY scripts/go-install.sh scripts/toolchain-stub.sh scripts/install-toolchain-stubs.sh /tmp/
+RUN set -e; \
+    mkdir -p /out/usr/local/bin /out/usr/local/lib/harness-docker; \
+    if [ -n "$GO_VERSION" ]; then \
+      chmod +x /tmp/go-install.sh && /tmp/go-install.sh "${GO_VERSION}"; \
+      export PATH="/usr/local/go/bin:${PATH}"; \
+      env GOBIN=/out/usr/local/bin go install golang.org/x/tools/gopls@latest; \
+      for pkg in $EXTRA_GO_PACKAGES; do \
+        env GOBIN=/out/usr/local/bin go install "$pkg"; \
+      done; \
+      mkdir -p /out/usr/local /out/opt; \
+      mv /usr/local/go /out/usr/local/go; \
+      mv /opt/go /out/opt/go; \
+      rm -rf /root/go /root/.cache/go-build; \
+    else \
+      /tmp/install-toolchain-stubs.sh /out go gofmt gopls; \
+    fi
+
+FROM base AS install-rust
+ARG RUST_VERSION=""
+ARG EXTRA_CARGO_PACKAGES=""
+COPY scripts/rust-install.sh scripts/toolchain-stub.sh scripts/install-toolchain-stubs.sh /tmp/
+RUN set -e; \
+    mkdir -p /out/usr/local/bin /out/usr/local/lib/harness-docker; \
+    if [ -n "$RUST_VERSION" ]; then \
+      chmod +x /tmp/rust-install.sh && /tmp/rust-install.sh "${RUST_VERSION}"; \
+      for pkg in $EXTRA_CARGO_PACKAGES; do \
+        env RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo \
+          /usr/local/cargo/bin/cargo install --locked "$pkg"; \
+      done; \
+      rm -rf /usr/local/cargo/registry /usr/local/cargo/git; \
+      chmod -R a+rX /usr/local/rustup /usr/local/cargo; \
+      mv /usr/local/rustup /out/usr/local/rustup; \
+      mv /usr/local/cargo /out/usr/local/cargo; \
+    else \
+      /tmp/install-toolchain-stubs.sh /out cargo rustc rustup rustfmt cargo-clippy clippy-driver rust-analyzer; \
+    fi
 
 # ── Harness installs ─────────────────────────────────────────────
 # Each harness installs in its own stage, keyed by its own <NAME>_REFRESH arg.
@@ -180,6 +211,14 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
 
 # ── Final image ──────────────────────────────────────────────────
 FROM base
+COPY --from=install-go /out/ /
+COPY --from=install-rust /out/ /
+# Rust comes with cargo-audit, cargo-deny and cmake from Alpine, which ship
+# prebuilt binaries and do not depend on Alpine's own rust or cargo, so they
+# never shadow the rustup toolchain. cargo-deny needs git, which base has.
+ARG RUST_VERSION=""
+RUN if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cargo-deny cmake; fi
+ENV RUSTUP_HOME=/usr/local/rustup
 COPY --from=install-opencode /opt/harness-prefix/opencode/ /usr/local/
 COPY --from=install-pi /opt/harness-prefix/pi/ /usr/local/
 COPY --from=install-codex /opt/harness-prefix/codex/ /usr/local/

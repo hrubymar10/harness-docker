@@ -1,0 +1,165 @@
+# shellcheck shell=bash
+
+# Language toolchains that the image can include (Go, Rust). Each is switched by
+# <NAME>_TOOLCHAIN=yes|auto|no (default auto) and resolved on the host before
+# the build into a <NAME>_VERSION build argument; an empty version means the
+# toolchain is not installed and the image gets stub commands instead.
+# Sourced by harness-docker-ctrl, which runs under macOS bash 3.2: no
+# associative arrays, no case modification, no letter ranges.
+
+TOOLCHAIN_GO_FALLBACK=go1.26.0
+TOOLCHAIN_GO_RE='^go[0-9]+\.[0-9]+(\.[0-9]+)?((rc|beta)[0-9]+)?$'
+
+# Stable Go release from the Go project, e.g. go1.26.1; empty when unreachable.
+toolchain_latest_go() {
+  local out
+  out=$(curl -fsS --max-time 10 'https://go.dev/VERSION?m=text' 2>/dev/null | head -n 1) || out=""
+  [[ "$out" =~ $TOOLCHAIN_GO_RE ]] || out=""
+  printf '%s' "$out"
+}
+
+# Stable Rust release from the channel manifest, e.g. 1.85.0; empty when
+# unreachable. The version is the first `version = "X.Y.Z (...)"` line of the
+# [pkg.rust] table.
+toolchain_latest_rust() {
+  local manifest out
+  # The manifest is read in full before parsing: a parser that exits at the
+  # first match would close the pipe on a large manifest, and curl's failure
+  # would then discard a valid version under pipefail.
+  manifest=$(curl -fsS --max-time 10 https://static.rust-lang.org/dist/channel-rust-stable.toml 2>/dev/null) || manifest=""
+  out=$(printf '%s\n' "$manifest" \
+    | awk '/^\[/ { in_rust = ($0 == "[pkg.rust]"); next }
+           in_rust && !done && /^version = "/ { sub(/^version = "/, ""); sub(/[ "].*/, ""); print; done = 1 }') || out=""
+  [[ "$out" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || out=""
+  printf '%s' "$out"
+}
+
+# Host versions, empty when the tool is missing or prints something unexpected.
+# Go prints release candidates and betas (go1.25rc1) as they are, and go.dev
+# publishes them. A host rustc that is a nightly or beta names a stable release
+# that may not exist yet, so it prints "prerelease" and the caller falls back to
+# the latest stable.
+toolchain_host_go() {
+  local out
+  command -v go >/dev/null 2>&1 || return 0
+  out=$(go version 2>/dev/null | awk '{print $3}') || out=""
+  [[ "$out" =~ $TOOLCHAIN_GO_RE ]] || out=""
+  printf '%s' "$out"
+}
+
+toolchain_host_rust() {
+  local out
+  command -v rustc >/dev/null 2>&1 || return 0
+  out=$(rustc --version 2>/dev/null | awk '{print $2}') || out=""
+  if [[ "$out" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then printf '%s' "$out"
+  elif [[ "$out" =~ ^[0-9]+\.[0-9]+\.[0-9]+- ]]; then printf prerelease
+  fi
+}
+
+# Set TOOLCHAIN_RESULT to the version to install, or "" for not installed, and
+# TOOLCHAIN_NOTE to why a version is missing when it is not simply off.
+#   $1 label (Go|Rust)  $2 mode  $3 explicit pin  $4 host version  $5 latest-lookup function  $6 variable prefix (GO|RUST)
+# An explicit pin means the toolchain is wanted at that version unless the mode
+# is no. yes falls back to the latest stable when the host has none, and auto
+# does so for a pre-release host rustc. Only Go has a built-in fallback for a
+# failed lookup. Outside a build (TOOLCHAIN_BUILD not true) nothing touches the
+# network and nothing is fatal: a version that would need a lookup stays empty
+# with the note "unresolved".
+toolchain_resolve_one() {
+  local label="$1" mode="$2" pin="$3" host="$4" latest_fn="$5" prefix="$6" version="" build="${TOOLCHAIN_BUILD:-false}" need_latest=false
+  TOOLCHAIN_RESULT=""
+  TOOLCHAIN_NOTE=""
+  case "$mode" in
+    no)
+      [[ -z "$pin" || "$build" != true ]] || echo "Note: ${prefix}_VERSION is ignored because ${prefix}_TOOLCHAIN=no." >&2
+      return 0 ;;
+    yes|auto)
+      if [[ -n "$pin" ]]; then version="$pin"
+      elif [[ -n "$host" && "$host" != prerelease ]]; then version="$host"
+      elif [[ "$mode" == yes || "$host" == prerelease ]]; then need_latest=true
+      fi ;;
+    *)
+      if [[ "$build" == true ]]; then die "${prefix}_TOOLCHAIN must be yes, auto, or no (got '$mode')"; fi
+      TOOLCHAIN_NOTE="invalid mode"
+      return 0 ;;
+  esac
+  if [[ "$need_latest" == true ]]; then
+    if [[ "$build" != true ]]; then TOOLCHAIN_NOTE=unresolved; return 0; fi
+    version=$("$latest_fn")
+    if [[ -z "$version" ]]; then
+      if [[ "$label" == Go ]]; then
+        version="$TOOLCHAIN_GO_FALLBACK"
+        echo "Warning: could not look up the latest Go release; using $version." >&2
+      else
+        die "could not look up the latest Rust release and the host has no stable rustc; set RUST_VERSION to pin one"
+      fi
+    fi
+  fi
+  TOOLCHAIN_RESULT="$version"
+}
+
+# Validate and resolve both toolchains; exports GO_TOOLCHAIN, RUST_TOOLCHAIN,
+# GO_VERSION and RUST_VERSION (empty when off). Fails when an EXTRA_* package
+# list is set for a toolchain that is off.
+resolve_toolchains() {
+  GO_TOOLCHAIN="${GO_TOOLCHAIN:-auto}"
+  RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-auto}"
+  toolchain_resolve_one Go "$GO_TOOLCHAIN" "${GO_VERSION:-}" "$(toolchain_host_go)" toolchain_latest_go GO
+  GO_VERSION="$TOOLCHAIN_RESULT"; GO_NOTE="$TOOLCHAIN_NOTE"
+  toolchain_resolve_one Rust "$RUST_TOOLCHAIN" "${RUST_VERSION:-}" "$(toolchain_host_rust)" toolchain_latest_rust RUST
+  RUST_VERSION="$TOOLCHAIN_RESULT"; RUST_NOTE="$TOOLCHAIN_NOTE"
+  if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then
+    [[ -n "$GO_VERSION" || -z "${EXTRA_GO_PACKAGES:-}" ]] \
+      || die 'EXTRA_GO_PACKAGES is set but the Go toolchain is not installed; set GO_TOOLCHAIN=yes (or have Go on the host with auto), or unset EXTRA_GO_PACKAGES'
+    [[ -n "$RUST_VERSION" || -z "${EXTRA_CARGO_PACKAGES:-}" ]] \
+      || die 'EXTRA_CARGO_PACKAGES is set but the Rust toolchain is not installed; set RUST_TOOLCHAIN=yes (or have Rust on the host with auto), or unset EXTRA_CARGO_PACKAGES'
+  fi
+  export GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION
+}
+
+toolchain_status_line() {
+  local label="$1" mode="$2" version="$3" note="${4:-}"
+  printf '%-5s mode=%-4s version=%s\n' "$label" "$mode" "${version:-${note:-not installed}}"
+}
+
+print_toolchain_summary() {
+  echo 'Toolchains (configured):'
+  toolchain_status_line Go "$GO_TOOLCHAIN" "$GO_VERSION" "${GO_NOTE:-}" | sed 's/^/  /'
+  toolchain_status_line Rust "$RUST_TOOLCHAIN" "$RUST_VERSION" "${RUST_NOTE:-}" | sed 's/^/  /'
+}
+
+# Compose override for the toolchain caches, so nothing is mounted for a
+# toolchain that is off or for a host directory that does not exist.
+# Prints YAML on stdout, nothing when there is nothing to add.
+# The cargo registry/git and Go package caches are mounted read-write from the
+# host (see docs/security.md, Known limitations).
+toolchain_compose_yaml() {
+  local volumes="" env="" cargo_home dir quote
+  if [[ -n "${GO_VERSION:-}" && -n "${GOPATH:-}" ]]; then
+    mkdir -p "$GOPATH/pkg" 2>/dev/null || true
+    [[ ! -d "$GOPATH/pkg" ]] || volumes+=$'\n      - '"$GOPATH/pkg:$HOST_HOME/go/pkg"
+  fi
+  if [[ -n "${RUST_VERSION:-}" ]]; then
+    cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+    local mounted=false
+    for dir in registry git; do
+      [[ -d "$cargo_home/$dir" ]] || continue
+      volumes+=$'\n      - '"$cargo_home/$dir:$cargo_home/$dir"
+      mounted=true
+    done
+    # Point cargo at the mirrored directory when it is mounted or lives in the
+    # home directory, where the container user can create it.
+    if [[ "$mounted" == true || "$cargo_home" == "$HOST_HOME"/* ]]; then
+      quote="'"
+      # PATH is spelled out because a Compose environment cannot extend the
+      # image's PATH; it matches the image's order with this directory added
+      # after /usr/local/cargo/bin, so cargo install --root binaries resolve.
+      env=$'\n    environment:\n      CARGO_HOME: '"'${cargo_home//$quote/$quote$quote}'"
+      env+=$'\n      PATH: '"'$HOST_HOME/.local/bin:/usr/local/custom-bin:/usr/local/go/bin:/usr/local/cargo/bin:${cargo_home//$quote/$quote$quote}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'"
+    fi
+  fi
+  [[ -n "$volumes$env" ]] || return 0
+  printf 'services:\n  harness:'
+  [[ -z "$volumes" ]] || printf '\n    volumes:%s' "$volumes"
+  printf '%s\n' "$env"
+}

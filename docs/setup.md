@@ -58,16 +58,95 @@ container-wide XDG environment; only customized XDG variables are forwarded.
 ## Building the image
 
 The Alpine-based image installs Docker tooling, Git, GitHub and GitLab CLIs,
-AWS CLI, Go, Node.js tooling, Python tooling, debuggers, language servers, and
-the five supported harnesses. Build arguments include `GO_VERSION`,
-`CC_VERSION`, `CODEX_VERSION`, `PI_VERSION`, `VIBE_VERSION`,
-`OPENCODE_VERSION`, and extra Alpine, npm, Go, and Python package lists. Pinning
+AWS CLI, Node.js tooling, Python tooling, debuggers, language servers, the
+optional Go and Rust toolchains (see [Language toolchains](#language-toolchains)),
+and the five supported harnesses. Build arguments include `GO_VERSION`,
+`RUST_VERSION`, `CC_VERSION`, `CODEX_VERSION`, `PI_VERSION`, `VIBE_VERSION`,
+`OPENCODE_VERSION`, and extra Alpine, npm, Go, Cargo, and Python package lists. Pinning
 a harness version makes builds reproducible; empty harness-version values select
 the upstream current release, except that Vibe selects the newest release
 installable on the image (see [Mistral Vibe](vibe.md)).
 
 Extra package lists execute during image build and are trusted inputs. Review
 them as dependency changes before enabling them.
+
+### Language toolchains
+
+Go and Rust are optional. Each is switched in `config/.env`:
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `GO_TOOLCHAIN` | `yes`, `auto`, `no` | `auto` |
+| `RUST_TOOLCHAIN` | `yes`, `auto`, `no` | `auto` |
+
+Any other value stops the controller with an error. The controller resolves each
+toolchain on the host before the build:
+
+- `yes` installs the host's version (`go version` or `rustc --version`), or the
+  latest stable release when the host has none. The latest Go comes from
+  `https://go.dev/VERSION?m=text` and the latest Rust from the stable channel
+  manifest `https://static.rust-lang.org/dist/channel-rust-stable.toml`. When the
+  Go lookup fails, `go1.26.0` is used; when the Rust lookup fails and the host has
+  no `rustc`, the build stops and asks for `RUST_VERSION`.
+- `auto` installs the host's version, and nothing when the host has no such tool.
+  **A host without Go no longer gets Go in the image by default.**
+- `no` never installs it.
+
+A host Go release candidate or beta (`go1.25rc1`) is used as printed. A host
+`rustc` that is a nightly or beta (`1.87.0-nightly`) names a stable release that
+may not exist yet, so under `yes` and `auto` it is ignored in favour of the latest
+stable. Only the build commands (`start`, `rebuild`, `build-image`) look up the
+latest release or stop on an invalid value or an `EXTRA_*` list for a toolchain
+that is off; `status`, `stop`, `gc`, and `exec` never use the network or fail on
+these, and `status` shows `version=unresolved` for a `yes` that needs a lookup.
+
+`GO_VERSION` (for example `go1.26.0`) and `RUST_VERSION` (for example `1.85.0`)
+pin the version when the toolchain is on; a pin also turns an `auto` toolchain
+on, and is ignored, with a note, when the mode is `no`. The resolved version is
+the build argument, and an empty one means off. `harness-docker-ctrl status` and
+the build output list each toolchain's configured mode and version
+(`Toolchains (configured):`), which is what the next build will install, not what
+a running generation already has.
+
+Each toolchain builds in its own Dockerfile stage keyed on its version, so
+switching one on or off, or changing its version, rebuilds only that stage and
+the final copy. Go installs with `scripts/go-install.sh` plus `gopls`. Rust
+installs with `scripts/rust-install.sh` through `rustup-init`, the musl build for
+the architecture from `static.rust-lang.org`, checked against its published
+SHA-256. The toolchain lands in `/usr/local/rustup` and `/usr/local/cargo` on a
+minimal profile with `rustfmt`, `clippy`, and `rust-analyzer`; the container user
+cannot install further toolchains with `rustup`. A project whose
+`rust-toolchain.toml` pins a channel or version other than the installed one
+therefore does not build in the sandbox, because `RUSTUP_HOME` is read-only; set
+`RUST_VERSION` to that pin and rebuild. `EXTRA_GO_PACKAGES` and
+`EXTRA_CARGO_PACKAGES` (`cargo install --locked`) add packages and are errors
+while their toolchain is off. A Rust image also carries `cargo-audit`,
+`cargo-deny`, and `cmake` from Alpine's prebuilt packages (none depends on
+Alpine's own `rust` or `cargo`, so none shadows the rustup toolchain);
+`cargo-deny` needs `git`, which the base image already has. They are installed
+only when Rust is on.
+
+When a toolchain is off the image carries stub commands instead: `go`, `gofmt`,
+and `gopls`, or `cargo`, `rustc`, `rustup`, `rustfmt`, `cargo-clippy`,
+`clippy-driver`, and `rust-analyzer`. Each prints
+`<go|rust> toolchain is not installed in harness-docker; set <GO|RUST>_TOOLCHAIN=yes in config/.env and run harness-docker-ctrl rebuild`
+to stderr and exits 1. The real binaries replace them when the toolchain is on.
+A stub is skipped for a command the image already has, so a toolchain installed
+through `EXTRA_PACKAGES` (an Alpine `cargo`, for example) is left alone when its
+switch is off. The switch is the recommended way to get Go or Rust.
+
+Caches follow the toolchain through a Compose override the controller adds, so a
+missing host directory is never mounted. With Go on, `${GOPATH}/pkg` is mounted
+at `~/go/pkg`. With Rust on, the host's `${CARGO_HOME:-~/.cargo}` `registry` and
+`git` directories are mounted at the same paths when they exist, `CARGO_HOME`
+in the container points there (the entrypoint makes that directory writable for
+the container user), and `$CARGO_HOME/bin` joins `PATH` after
+`/usr/local/cargo/bin`.
+The host and the container share `registry/` and `git/`, but each keeps its own
+`.package-cache` lock in its own `CARGO_HOME` root, so cargo running on both sides
+at once can race. Do not fetch the same crates on the host and in the sandbox at
+the same time. The bind-mount allowlist is derived from the
+rendered Compose file, so these mounts need no extra configuration.
 
 ## Compose configuration
 

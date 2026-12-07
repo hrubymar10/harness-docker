@@ -2,7 +2,12 @@
 # Probe real launchers through every available calling shell.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-REAL_DOCKER=$(command -v docker || true)
+# The override and the bound exist so that test-shell-entrypoints-alpine.sh can
+# drive the Alpine probe with a mock docker; normal runs use neither.
+REAL_DOCKER="${HARNESS_TEST_REAL_DOCKER:-$(command -v docker || true)}"
+# A cold or busy VM can take well over 30 seconds to start the first container,
+# so the version probe gets the same bound as the image pull.
+ALPINE_PROBE_TIMEOUT="${HARNESS_TEST_ALPINE_PROBE_TIMEOUT:-120}"
 mkdir -p "$ROOT/.tmp"
 TMP=$(mktemp -d "$ROOT/.tmp/shell-entrypoints.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
@@ -74,11 +79,11 @@ if [[ -z "$REAL_DOCKER" ]] || ! python3 "$ROOT/test/run-with-timeout.py" 15 "$RE
   summary+=('* alpine ash - NOT PRESENT (Docker unavailable)')
 else
   # The wrapper permits run but may block `docker image inspect`.
-  version=$(python3 "$ROOT/test/run-with-timeout.py" 30 "$REAL_DOCKER" run --rm --pull=never alpine:latest ash -c 'printf "%s %s\n" "$(cat /etc/alpine-release)" "$(busybox | head -n 1 | awk '\''{print $2}'\'' | sed s/^v//)"' 2> "$TMP/version.err") || version=''
+  version=$(python3 "$ROOT/test/run-with-timeout.py" "$ALPINE_PROBE_TIMEOUT" "$REAL_DOCKER" run --rm --pull=never alpine:latest ash -c 'printf "%s %s\n" "$(cat /etc/alpine-release)" "$(busybox | head -n 1 | awk '\''{print $2}'\'' | sed s/^v//)"' 2> "$TMP/version.err") || version=''
   pull_failed=0
   if [[ -z "$version" ]]; then
     if python3 "$ROOT/test/run-with-timeout.py" 120 "$REAL_DOCKER" pull alpine:latest > "$TMP/pull.log" 2>&1; then
-      version=$(python3 "$ROOT/test/run-with-timeout.py" 30 "$REAL_DOCKER" run --rm --pull=never alpine:latest ash -c 'printf "%s %s\n" "$(cat /etc/alpine-release)" "$(busybox | head -n 1 | awk '\''{print $2}'\'' | sed s/^v//)"' 2> "$TMP/version.err") || version=''
+      version=$(python3 "$ROOT/test/run-with-timeout.py" "$ALPINE_PROBE_TIMEOUT" "$REAL_DOCKER" run --rm --pull=never alpine:latest ash -c 'printf "%s %s\n" "$(cat /etc/alpine-release)" "$(busybox | head -n 1 | awk '\''{print $2}'\'' | sed s/^v//)"' 2> "$TMP/version.err") || version=''
     else
       pull_failed=1
     fi
@@ -86,6 +91,10 @@ else
   if [[ -z "$version" ]]; then
     if ((pull_failed)); then
       summary+=('* alpine ash - NOT PRESENT (image pull failed)')
+    elif grep -Fq 'timed out after' "$TMP/version.err"; then
+      # A probe that never answered says nothing about the shell code; a
+      # non-zero exit or a wrong answer is still a failure.
+      summary+=('* alpine ash - NOT PRESENT (docker run timed out)')
     else
       cat "$TMP/version.err" >&2
       summary+=('* alpine ash - FAILED')

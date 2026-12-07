@@ -303,6 +303,11 @@ grep -Fq 'mcpbridge stderr' "$life_root/config/logs/mcpbridge.log"
 env "${life_common[@]}" "$life_root/bin/harness-docker-ctrl" start > "$TMP/mcp-start-again.out"
 [[ "$(cat "$mcp_pid_file")" == "$first_mcp_pid" ]]
 [[ "$(wc -l < "$MOCK_GO_LOG")" -eq 1 ]]
+# Against a running generation, start does no toolchain resolution: an invalid
+# mode and an EXTRA_* list for an off toolchain are not fatal there.
+env "${life_common[@]}" MOCK_OFFLINE=1 GO_TOOLCHAIN=maybe RUST_TOOLCHAIN=no EXTRA_CARGO_PACKAGES=ripgrep \
+  "$life_root/bin/harness-docker-ctrl" start > "$TMP/start-running-toolchains.out" 2>&1
+grep -Fq 'is already running' "$TMP/start-running-toolchains.out"
 
 printf '%s\n' '{"servers":[]}' > "$life_root/config/mcpbridge.jsonc"
 env "${life_common[@]}" "$life_root/bin/harness-docker-ctrl" start > "$TMP/mcp-empty.out"

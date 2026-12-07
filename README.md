@@ -50,9 +50,17 @@ upgrades Alpine packages daily (`rebuild --refresh` forces it), reusing cached
 layers otherwise; pass `--no-cache` for a full rebuild. Successful builds also tag the image as
 `harness-docker:latest` for direct external runs.
 
+The Go and Rust toolchains are optional and switched by `GO_TOOLCHAIN` and
+`RUST_TOOLCHAIN` (`yes`, `auto`, or `no`; default `auto`, which installs a
+toolchain only when the host has it; Rust also brings `cargo-audit`,
+`cargo-deny`, and `cmake`). A toolchain that is off leaves stub
+commands that explain how to enable it. See
+[Language toolchains](docs/setup.md#language-toolchains).
+
 ## Documentation
 
-- [Setup and host integration](docs/setup.md)
+- [Setup and host integration](docs/setup.md), including
+  [language toolchains](docs/setup.md#language-toolchains)
 - Harnesses: [Claude Code](docs/claude-code.md), [Codex](docs/codex.md),
   [pi](docs/pi.md), [Mistral Vibe](docs/vibe.md), and
   [OpenCode](docs/opencode.md)

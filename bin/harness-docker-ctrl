@@ -16,6 +16,7 @@ MCPBRIDGE_BUILT=false
 AWS_PROXY_MIGRATION_CHECK=false
 COMPOSE_FILES=()
 TEMP_OVERRIDES=()
+ALLOWED_BIND_MOUNTS_DERIVED=false
 
 # shellcheck source=bin/lib/harness.sh
 source "$SCRIPT_DIR/lib/harness.sh"
@@ -27,6 +28,8 @@ source "$SCRIPT_DIR/lib/harness-versions.sh"
 source "$SCRIPT_DIR/lib/session-cleanup.sh"
 # shellcheck source=bin/lib/ssh-relay.sh
 source "$SCRIPT_DIR/lib/ssh-relay.sh"
+# shellcheck source=bin/lib/toolchains.sh
+source "$SCRIPT_DIR/lib/toolchains.sh"
 
 die() { echo "Error: $*" >&2; exit 1; }
 cleanup_temp_overrides() { ((${#TEMP_OVERRIDES[@]} == 0)) || rm -f "${TEMP_OVERRIDES[@]}"; }
@@ -429,11 +432,7 @@ setup_env() {
   load_env_file
   check_aws_proxy_migration "${LEGACY_AWS_PROXY_ENV_SOURCE:-}"
   bootstrap_config_dirs
-  if [[ -z "${GO_VERSION:-}" ]]; then
-    GO_VERSION=$(go version 2>/dev/null | awk '{print $3}' | sed 's/\(go[0-9]*\.[0-9]*\.[0-9]*\).*/\1/' || true)
-  fi
-  [[ -n "$GO_VERSION" ]] || GO_VERSION=go1.26.0
-  export GO_VERSION
+  resolve_toolchains
   GOPATH="${GOPATH:-$(go env GOPATH 2>/dev/null || printf '%s/go' "$HOME")}"
   export GOPATH
   if [[ -z "${GITHUB_TOKEN:-}" ]] && command -v gh >/dev/null; then GITHUB_TOKEN=$(gh auth token 2>/dev/null || true); fi
@@ -446,6 +445,16 @@ setup_env() {
   export CONTAINER_SHELL
   if [[ -S "${SSH_AUTH_SOCK:-}" ]]; then SSH_RELAY_PORT=$(ssh_relay_port); export SSH_RELAY_HOST=host.docker.internal SSH_RELAY_PORT; fi
   prepare_aws_ai_proxy_env
+  configure_compose
+}
+
+# The build commands resolve toolchains with lookups and fatal checks; `start`
+# defers this until it knows a generation will be built. The Compose files are
+# configured again so the mounts and the bind-mount allowlist follow the result.
+prepare_build_toolchains() {
+  TOOLCHAIN_BUILD=true
+  resolve_toolchains
+  TOOLCHAIN_BUILD=false
   configure_compose
 }
 
@@ -523,10 +532,13 @@ configure_compose() {
     else yaml=$'services:\n  harness:\n    deploy:\n      resources:\n        reservations:\n          devices:\n            - driver: nvidia\n              device_ids: ['"'$DOCKER_GPU'"$']\n              capabilities: [gpu]'; fi
     add_override gpu "$yaml"
   fi
+  yaml=$(toolchain_compose_yaml)
+  [[ -z "$yaml" ]] || add_override toolchains "$yaml"
   apply_excludes
   local errors
   errors=$(docker compose "${COMPOSE_FILES[@]}" config -q 2>&1) || die "invalid Docker Compose configuration:\n$errors"
-  if [[ -z "${ALLOWED_BIND_MOUNTS:-}" ]]; then
+  if [[ -z "${ALLOWED_BIND_MOUNTS:-}" || "$ALLOWED_BIND_MOUNTS_DERIVED" == true ]]; then
+    ALLOWED_BIND_MOUNTS_DERIVED=true
     ALLOWED_BIND_MOUNTS=$(docker compose "${COMPOSE_FILES[@]}" config | sed -n '/^  harness:/,/^  [a-z]/p' | awk '/source: \/./ {print $2}' | paste -sd, -)
     export ALLOWED_BIND_MOUNTS
   fi
@@ -621,6 +633,7 @@ start_generation() {
   generation_image_override "$version"
   image_override="$IMAGE_OVERRIDE"
   echo "Building generation $generation (version $version)..."
+  print_toolchain_summary
   # The reaper counts the builder heartbeat as a live session, so a concurrent
   # cleanup cannot down this generation while it is built and started. Failure
   # is non-fatal: without a refresher the marker just expires like today.
@@ -795,6 +808,7 @@ cmd_start() {
     echo "Generation $current is already running."
     return
   fi
+  prepare_build_toolchains
   start_generation "$no_cache" false
   generation="$STARTED_GENERATION"
   write_current_generation "$generation"
@@ -817,7 +831,7 @@ cmd_rebuild() {
     --refresh) refresh=true ;;
     *) die 'usage: harness-docker-ctrl rebuild [--no-cache|--refresh]' ;;
   esac
-  check_docker_api_version; AWS_PROXY_MIGRATION_CHECK=true; setup_env; AWS_PROXY_MIGRATION_CHECK=false
+  check_docker_api_version; AWS_PROXY_MIGRATION_CHECK=true TOOLCHAIN_BUILD=true; setup_env; AWS_PROXY_MIGRATION_CHECK=false TOOLCHAIN_BUILD=false
   auto_reap_retired
   old=$(read_current_generation 2>/dev/null || true)
   if [[ -n "$old" ]] && old_image=$(generation_harness_image "$old"); then
@@ -865,10 +879,11 @@ cmd_build_image() {
     --no-cache) no_cache=true ;;
     *) die 'usage: harness-docker-ctrl build-image [--no-cache]' ;;
   esac
-  check_docker_api_version; AWS_PROXY_MIGRATION_CHECK=true; setup_env; AWS_PROXY_MIGRATION_CHECK=false
+  check_docker_api_version; AWS_PROXY_MIGRATION_CHECK=true TOOLCHAIN_BUILD=true; setup_env; AWS_PROXY_MIGRATION_CHECK=false TOOLCHAIN_BUILD=false
   local version image_override project
   version=$(harness_version); generation_image_override "$version"; image_override="$IMAGE_OVERRIDE"
   project="${HARNESS_COMPOSE_PROJECT_NAME}-build"
+  print_toolchain_summary
 
   local mint=false; [[ "$no_cache" == true ]] && mint=true
   resolve_harness_refresh "$mint"
@@ -887,6 +902,7 @@ cmd_build_image() {
 cmd_status() {
   check_docker_api_version
   setup_env
+  print_toolchain_summary
   auto_reap_retired
   local current="" generation project cid version sessions heartbeat_age last_heartbeat marker
   current=$(read_current_generation 2>/dev/null || true)

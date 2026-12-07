@@ -1,0 +1,227 @@
+#!/bin/bash
+# Go and Rust toolchain switches: mode resolution, EXTRA_* guards, stubs, and
+# the compose override. Docker, curl and the host tools are mocked.
+set -euo pipefail
+exec </dev/null
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+# Resolved before any HOME override: the compose plugin may live only under the real ~/.docker.
+DOCKER_CONFIG_REAL="${DOCKER_CONFIG:-$HOME/.docker}"
+TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/bin" "$TMP/hostgo" "$TMP/hostrust" "$TMP/tools"
+# A PATH holding only what the resolver needs, so a real go or rustc on the
+# machine running the test cannot leak in as a host tool.
+for tool in bash awk sed head tr grep wc printf cat mkdir install ln dirname; do
+  src=$(command -v "$tool" 2>/dev/null || true)
+  [[ "$src" == /* ]] && ln -s "$src" "$TMP/tools/$tool"
+done
+
+assert_eq() { [[ "$1" == "$2" ]] || { printf 'assertion failed: got [%s] want [%s] (%s)\n' "$1" "$2" "${3:-}" >&2; exit 1; }; }
+
+# Network: only the two latest-version endpoints, unless MOCK_OFFLINE=1.
+cat > "$TMP/bin/curl" <<'MOCK'
+#!/bin/bash
+[[ "${MOCK_OFFLINE:-}" != 1 ]] || exit 1
+case "$*" in
+  *go.dev/VERSION*) printf 'go1.30.2\ntime 2030-01-01T00:00:00Z\n' ;;
+  *channel-rust-stable.toml*) printf '[date]\ndate = "2030-01-01"\n\n[pkg.cargo]\nversion = "0.99.0 (abc 2030-01-01)"\n\n[pkg.rust]\nversion = "1.99.4 (def 2030-01-01)"\n' ;;
+  *) exit 1 ;;
+esac
+MOCK
+printf '#!/bin/bash\necho "${MOCK_GO_OUT:-go version go1.24.3 darwin/arm64}"\n' > "$TMP/hostgo/go"
+printf '#!/bin/bash\necho "${MOCK_RUSTC_OUT:-rustc 1.83.0 (90b35a623 2024-11-26)}"\n' > "$TMP/hostrust/rustc"
+chmod +x "$TMP/bin/curl" "$TMP/hostgo/go" "$TMP/hostrust/rustc"
+
+# Resolve in a subshell with a PATH that has the host tools or not. A minimal
+# PATH keeps any real go/rustc out of the test.
+resolve() { # <host go: y|n> <host rust: y|n> VAR=value... -> "GO|RUST|GOMODE|RUSTMODE"
+  local hostpath="$TMP/bin:$TMP/tools"
+  [[ "$1" != y ]] || hostpath="$TMP/hostgo:$hostpath"
+  [[ "$2" != y ]] || hostpath="$TMP/hostrust:$hostpath"
+  shift 2
+  (
+    unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES
+    export PATH="$hostpath" TOOLCHAIN_BUILD=true
+    for kv in "$@"; do export "${kv?}"; done
+    die() { echo "Error: $*" >&3; exit 1; }  # fd 3 keeps errors while notes are dropped
+    # shellcheck source=bin/lib/toolchains.sh
+    source "$ROOT/bin/lib/toolchains.sh"
+    resolve_toolchains 2>/dev/null
+    printf '%s|%s|%s|%s' "$GO_VERSION" "$RUST_VERSION" "$GO_TOOLCHAIN" "$RUST_TOOLCHAIN"
+  ) 3>&2
+}
+
+# auto is the default: the host version, or not installed.
+assert_eq "$(resolve y y)" 'go1.24.3|1.83.0|auto|auto' 'auto with host tools'
+assert_eq "$(resolve n n)" '||auto|auto' 'auto without host tools'
+assert_eq "$(resolve y n)" 'go1.24.3||auto|auto' 'auto, host Go only'
+# yes: host version, else latest stable.
+assert_eq "$(resolve y y GO_TOOLCHAIN=yes RUST_TOOLCHAIN=yes)" 'go1.24.3|1.83.0|yes|yes' 'yes with host tools'
+assert_eq "$(resolve n n GO_TOOLCHAIN=yes RUST_TOOLCHAIN=yes)" 'go1.30.2|1.99.4|yes|yes' 'yes without host tools'
+# no: never installed, even with host tools.
+assert_eq "$(resolve y y GO_TOOLCHAIN=no RUST_TOOLCHAIN=no)" '||no|no' 'no with host tools'
+# An explicit pin wins when the toolchain is on, and is ignored for no.
+assert_eq "$(resolve y y GO_VERSION=go1.22.1 RUST_VERSION=1.70.0)" 'go1.22.1|1.70.0|auto|auto' 'pin with host tools'
+assert_eq "$(resolve n n GO_TOOLCHAIN=yes RUST_TOOLCHAIN=yes GO_VERSION=go1.22.1 RUST_VERSION=1.70.0)" 'go1.22.1|1.70.0|yes|yes' 'pin with yes'
+assert_eq "$(resolve y y GO_TOOLCHAIN=no RUST_TOOLCHAIN=no GO_VERSION=go1.22.1 RUST_VERSION=1.70.0)" '||no|no' 'pin with no'
+# The real manifest is large: the answer must survive a producer that is still
+# writing after the version line, under pipefail.
+cat > "$TMP/bin/curl" <<'MOCK'
+#!/bin/bash
+case "$*" in
+  *channel-rust-stable.toml*)
+    printf '[pkg.rust]\nversion = "1.99.4 (def 2030-01-01)"\n'
+    for ((i = 0; i < 3000; i++)); do printf '[pkg.other]\nversion = "0.0.1 (xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx)"\n'; done ;;
+  *) exit 1 ;;
+esac
+MOCK
+assert_eq "$(resolve n n RUST_TOOLCHAIN=yes)" '|1.99.4|auto|yes' 'large manifest'
+cat > "$TMP/bin/curl" <<'MOCK'
+#!/bin/bash
+[[ "${MOCK_OFFLINE:-}" != 1 ]] || exit 1
+case "$*" in
+  *go.dev/VERSION*) printf 'go1.30.2\n' ;;
+  *channel-rust-stable.toml*) printf '[pkg.rust]\nversion = "1.99.4 (def 2030-01-01)"\n' ;;
+  *) exit 1 ;;
+esac
+MOCK
+
+# Pre-release host rustc falls back to the latest stable, under yes and auto; a pin still wins.
+for mode in auto yes; do
+  assert_eq "$(resolve n y "RUST_TOOLCHAIN=$mode" 'MOCK_RUSTC_OUT=rustc 1.87.0-nightly (abc 2025-03-01)')" "|1.99.4|auto|$mode" "nightly host, $mode"
+  assert_eq "$(resolve n y "RUST_TOOLCHAIN=$mode" 'MOCK_RUSTC_OUT=rustc 1.86.0-beta.5 (abc 2025-03-01)')" "|1.99.4|auto|$mode" "beta host, $mode"
+done
+assert_eq "$(resolve n y 'MOCK_RUSTC_OUT=rustc 1.87.0-nightly (abc 2025-03-01)' RUST_VERSION=1.80.0)" '|1.80.0|auto|auto' 'pin beats nightly host'
+assert_eq "$(resolve n y RUST_TOOLCHAIN=no 'MOCK_RUSTC_OUT=rustc 1.87.0-nightly (abc 2025-03-01)')" '||auto|no' 'no with nightly host'
+if out=$(resolve n y 'MOCK_RUSTC_OUT=rustc 1.87.0-nightly (abc 2025-03-01)' MOCK_OFFLINE=1 2>&1); then echo 'nightly offline unexpectedly succeeded' >&2; exit 1; fi
+grep -Fq 'could not look up the latest Rust release' <<< "$out"
+# Go release candidates and betas pass through as the host prints them.
+assert_eq "$(resolve y n 'MOCK_GO_OUT=go version go1.25rc1 linux/amd64')" 'go1.25rc1||auto|auto' 'go rc host'
+assert_eq "$(resolve y n 'MOCK_GO_OUT=go version go1.25beta1 linux/amd64')" 'go1.25beta1||auto|auto' 'go beta host'
+assert_eq "$(resolve y n 'MOCK_GO_OUT=go version devel go1.26-abc linux/amd64')" '||auto|auto' 'go devel host is not used'
+
+# Outside a build nothing uses the network and nothing is fatal; an unresolved
+# version is reported as such.
+assert_eq "$(resolve n n TOOLCHAIN_BUILD=false RUST_TOOLCHAIN=yes MOCK_OFFLINE=1)" '||auto|yes' 'non-build yes, no host'
+assert_eq "$(resolve n n TOOLCHAIN_BUILD=false GO_TOOLCHAIN=maybe EXTRA_GO_PACKAGES=a)" '||maybe|auto' 'non-build bad mode is not fatal'
+assert_eq "$(resolve y y TOOLCHAIN_BUILD=false)" 'go1.24.3|1.83.0|auto|auto' 'non-build host versions'
+out=$( (export TOOLCHAIN_BUILD=false RUST_TOOLCHAIN=yes PATH="$TMP/bin:$TMP/tools"; die() { exit 1; }; source "$ROOT/bin/lib/toolchains.sh"; unset GO_TOOLCHAIN GO_VERSION RUST_VERSION; resolve_toolchains; print_toolchain_summary) )
+grep -Fq 'Rust  mode=yes  version=unresolved' <<< "$out"
+grep -Fq 'Go    mode=auto version=not installed' <<< "$out"
+grep -Fq 'Toolchains (configured):' <<< "$out"
+
+# A failed latest lookup: Go keeps its fallback, Rust has none.
+assert_eq "$(resolve n n GO_TOOLCHAIN=yes MOCK_OFFLINE=1)" 'go1.26.0||yes|auto' 'go fallback offline'
+assert_eq "$(resolve y y GO_TOOLCHAIN=yes RUST_TOOLCHAIN=yes MOCK_OFFLINE=1)" 'go1.24.3|1.83.0|yes|yes' 'host version needs no lookup'
+if out=$(resolve n n RUST_TOOLCHAIN=yes MOCK_OFFLINE=1 2>&1); then echo 'rust yes offline unexpectedly succeeded' >&2; exit 1; fi
+grep -Fq 'could not look up the latest Rust release' <<< "$out"
+# A bad latest answer is rejected rather than passed to the build.
+printf '#!/bin/bash\necho "<html>nope</html>"\n' > "$TMP/bin/curl"
+assert_eq "$(resolve n n GO_TOOLCHAIN=yes)" 'go1.26.0||yes|auto' 'garbage answer falls back for go'
+cat > "$TMP/bin/curl" <<'MOCK'
+#!/bin/bash
+[[ "${MOCK_OFFLINE:-}" != 1 ]] || exit 1
+case "$*" in
+  *go.dev/VERSION*) printf 'go1.30.2\n' ;;
+  *channel-rust-stable.toml*) printf '[pkg.rust]\nversion = "1.99.4 (def 2030-01-01)"\n' ;;
+  *) exit 1 ;;
+esac
+MOCK
+
+# Invalid mode and EXTRA_* with the toolchain off fail clearly.
+for bad in GO_TOOLCHAIN=maybe RUST_TOOLCHAIN=Yes RUST_TOOLCHAIN=true; do
+  if out=$(resolve n n "$bad" 2>&1); then echo "$bad unexpectedly succeeded" >&2; exit 1; fi
+  grep -Fq "${bad%%=*} must be yes, auto, or no" <<< "$out"
+done
+if out=$(resolve n n EXTRA_GO_PACKAGES=example.invalid/x@v1 2>&1); then echo 'extra go unexpectedly succeeded' >&2; exit 1; fi
+grep -Fq 'EXTRA_GO_PACKAGES is set but the Go toolchain is not installed' <<< "$out"
+if out=$(resolve y y RUST_TOOLCHAIN=no EXTRA_CARGO_PACKAGES=ripgrep 2>&1); then echo 'extra cargo unexpectedly succeeded' >&2; exit 1; fi
+grep -Fq 'EXTRA_CARGO_PACKAGES is set but the Rust toolchain is not installed' <<< "$out"
+assert_eq "$(resolve n n GO_TOOLCHAIN=yes EXTRA_GO_PACKAGES=a RUST_TOOLCHAIN=yes EXTRA_CARGO_PACKAGES=b)" 'go1.30.2|1.99.4|yes|yes' 'extras allowed when on'
+
+# Stubs: one line on stderr, exit 1, named for the right setting.
+mkdir -p "$TMP/stubs"
+for cmd in go gofmt gopls cargo rustc rustup rustfmt cargo-clippy clippy-driver rust-analyzer; do
+  ln -s "$ROOT/scripts/toolchain-stub.sh" "$TMP/stubs/$cmd"
+  rc=0; err=$("$TMP/stubs/$cmd" --version 2>&1 >/dev/null) || rc=$?
+  assert_eq "$rc" 1 "$cmd exit"
+  assert_eq "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" 1 "$cmd lines"
+  case "$cmd" in go*) tc=go; var=GO_TOOLCHAIN ;; *) tc=rust; var=RUST_TOOLCHAIN ;; esac
+  assert_eq "$err" "$tc toolchain is not installed in harness-docker; set $var=yes in config/.env and run harness-docker-ctrl rebuild" "$cmd message"
+done
+
+# Stub installation skips a command the image already provides.
+mkdir -p "$TMP/existing" "$TMP/out"
+printf '#!/bin/sh\necho real cargo\n' > "$TMP/existing/cargo"; chmod +x "$TMP/existing/cargo"
+PATH="$TMP/existing:$TMP/tools" "$ROOT/scripts/install-toolchain-stubs.sh" "$TMP/out" cargo rustc >"$TMP/stubs.out"
+[[ ! -e "$TMP/out/usr/local/bin/cargo" ]]
+[[ -L "$TMP/out/usr/local/bin/rustc" ]]
+grep -Fq 'no stub for cargo' "$TMP/stubs.out"
+rc=0; err=$("$TMP/out/usr/local/bin/rustc" 2>&1) || rc=$?
+assert_eq "$rc" 1 'installed stub exit'
+grep -Fq 'rust toolchain is not installed' <<< "$err"
+
+# Compose override: mounts only for a toolchain that is on and a directory that exists.
+home="$TMP/home"; mkdir -p "$home"/{.claude,.codex,.pi/agent,.vibe,.config/opencode,.local/share/opencode}
+render() { # VAR=value... -> compose config of the base file plus the toolchain override
+  (
+    export HOST_HOME="$home" HOME="$home"
+    unset GOPATH CARGO_HOME GO_VERSION RUST_VERSION
+    for kv in "$@"; do export "${kv?}"; done
+    # shellcheck source=bin/lib/toolchains.sh
+    source "$ROOT/bin/lib/toolchains.sh"
+    yaml=$(toolchain_compose_yaml)
+    files=(-f "$ROOT/docker-compose.yml")
+    if [[ -n "$yaml" ]]; then printf '%s\n' "$yaml" > "$TMP/override.yml"; files+=(-f "$TMP/override.yml"); fi
+    env -i PATH="$PATH" HOME="$home" DOCKER_CONFIG="$DOCKER_CONFIG_REAL" HOST_UID=1000 HOST_USER=tester HOST_HOME="$home" \
+      CLAUDE_CONFIG_DIR_HOST="$home/.claude" CODEX_HOME_HOST="$home/.codex" PI_CODING_AGENT_DIR_HOST="$home/.pi/agent" \
+      VIBE_HOME_HOST="$home/.vibe" OPENCODE_CONFIG_DIR_HOST="$home/.config/opencode" OPENCODE_DATA_DIR_HOST="$home/.local/share/opencode" \
+      GO_VERSION="${GO_VERSION:-}" RUST_VERSION="${RUST_VERSION:-}" \
+      docker compose --env-file /dev/null "${files[@]}" config
+  )
+}
+out=$(render)
+if grep -Fq "go/pkg" <<< "$out"; then echo 'go cache mounted while Go is off' >&2; exit 1; fi
+if grep -Fq 'CARGO_HOME' <<< "$out"; then echo 'CARGO_HOME set while Rust is off' >&2; exit 1; fi
+grep -Eq '^        GO_VERSION: ""$|^        GO_VERSION: ' <<< "$out"
+
+out=$(render GO_VERSION=go1.26.0 "GOPATH=$home/go")
+grep -Fq "source: $home/go/pkg" <<< "$out"
+grep -Fq "target: $home/go/pkg" <<< "$out"
+[[ -d "$home/go/pkg" ]]
+if grep -Fq 'CARGO_HOME' <<< "$out"; then echo 'CARGO_HOME set while Rust is off' >&2; exit 1; fi
+
+# Rust on, host cargo directories missing: no mounts, and CARGO_HOME stays in the
+# home directory.
+out=$(render RUST_VERSION=1.85.0)
+if grep -Fq '.cargo/registry' <<< "$out"; then echo 'missing cargo dir was mounted' >&2; exit 1; fi
+grep -Fq "CARGO_HOME: $home/.cargo" <<< "$out"
+if grep -Fq "go/pkg" <<< "$out"; then echo 'go cache mounted while Go is off' >&2; exit 1; fi
+# Only the directories that exist are mounted.
+mkdir -p "$home/.cargo/registry"
+out=$(render RUST_VERSION=1.85.0)
+grep -Fq "source: $home/.cargo/registry" <<< "$out"
+if grep -Fq "$home/.cargo/git" <<< "$out"; then echo 'missing cargo git dir was mounted' >&2; exit 1; fi
+mkdir -p "$home/.cargo/git"
+out=$(render RUST_VERSION=1.85.0)
+grep -Fq "target: $home/.cargo/git" <<< "$out"
+# A custom host CARGO_HOME is mirrored at the same path.
+mkdir -p "$TMP/cargo-custom/registry"
+out=$(render RUST_VERSION=1.85.0 "CARGO_HOME=$TMP/cargo-custom")
+grep -Fq "source: $TMP/cargo-custom/registry" <<< "$out"
+grep -Fq "target: $TMP/cargo-custom/registry" <<< "$out"
+grep -Fq "CARGO_HOME: $TMP/cargo-custom" <<< "$out"
+grep -Fq "$TMP/cargo-custom/bin:" <<< "$out"   # PATH carries the mirrored cargo bin directory
+grep -Eq "PATH: .*/usr/local/custom-bin:/usr/local/go/bin:/usr/local/cargo/bin:" <<< "$out"
+
+# The entrypoint hands the container's CARGO_HOME to the mirrored user, and
+# only that directory.
+grep -Fq 'chown "$HOST_USER:$HOST_USER" "$CARGO_HOME"' "$ROOT/scripts/entrypoint.sh"
+# cargo-audit, cargo-deny and cmake come only with Rust, as Alpine packages.
+grep -Fq 'if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cargo-deny cmake; fi' "$ROOT/Dockerfile"
+if grep -E 'cargo install[^#]*(cargo-audit|cargo-deny)' "$ROOT/Dockerfile" >/dev/null; then echo 'cargo-audit/deny must not be cargo-installed' >&2; exit 1; fi
+# The image keeps the host-mirrored bin directories ahead of the toolchains.
+awk '/^ENV PATH="\/usr\/local\/go\/bin/ {g=NR} /^ENV PATH="\$\{HOST_HOME\}\/.local\/bin/ {l=NR} END {exit !(g && l && l > g)}' "$ROOT/Dockerfile"
+
+# Both off: nothing extra at all.
+assert_eq "$( (export HOST_HOME="$home" HOME="$home"; unset GO_VERSION RUST_VERSION GOPATH; source "$ROOT/bin/lib/toolchains.sh"; toolchain_compose_yaml) )" '' 'both off emits nothing'
+echo 'toolchains: ok'
