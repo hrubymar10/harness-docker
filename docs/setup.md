@@ -135,13 +135,17 @@ A stub is skipped for a command the image already has, so a toolchain installed
 through `EXTRA_PACKAGES` (an Alpine `cargo`, for example) is left alone when its
 switch is off. The switch is the recommended way to get Go or Rust.
 
-Caches follow the toolchain through a Compose override the controller adds, so a
-missing host directory is never mounted. With Go on, `${GOPATH}/pkg` is mounted
-at `~/go/pkg`. With Rust on, the host's `${CARGO_HOME:-~/.cargo}` `registry` and
-`git` directories are mounted at the same paths when they exist, `CARGO_HOME`
-in the container points there (the entrypoint makes that directory writable for
-the container user), and `$CARGO_HOME/bin` joins `PATH` after
-`/usr/local/cargo/bin`.
+Caches follow the toolchain through a Compose override the controller adds.
+When a toolchain resolves to a version, the controller creates missing host
+cache directories and mounts them: `${GOPATH}/pkg` at `~/go/pkg` for Go, and
+`registry` and `git` under `${CARGO_HOME:-~/.cargo}` at the same paths for Rust.
+It also creates these directories when rendering configuration for commands
+such as `status`; they are empty until the toolchain uses them. If a directory
+cannot be created, the controller warns and skips only that mount so the build
+can continue. An off toolchain creates and mounts nothing. With Rust on,
+`CARGO_HOME` in the container points to the host path (the entrypoint makes
+that directory writable for the container user), and `$CARGO_HOME/bin` joins
+`PATH` after `/usr/local/cargo/bin`.
 The host and the container share `registry/` and `git/`, but each keeps its own
 `.package-cache` lock in its own `CARGO_HOME` root, so cargo running on both sides
 at once can race. Do not fetch the same crates on the host and in the sandbox at

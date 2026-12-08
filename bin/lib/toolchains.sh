@@ -128,24 +128,32 @@ print_toolchain_summary() {
   toolchain_status_line Rust "$RUST_TOOLCHAIN" "$RUST_VERSION" "${RUST_NOTE:-}" | sed 's/^/  /'
 }
 
-# Compose override for the toolchain caches, so nothing is mounted for a
-# toolchain that is off or for a host directory that does not exist.
+# Compose override for the toolchain caches. Resolved toolchains create and
+# mount their host caches; an uncreatable directory is skipped with a warning.
+# This also runs during status/configuration, where creating empty cache dirs
+# is harmless and keeps the rendered mount allowlist consistent with builds.
 # Prints YAML on stdout, nothing when there is nothing to add.
 # The cargo registry/git and Go package caches are mounted read-write from the
 # host (see docs/security.md, Known limitations).
 toolchain_compose_yaml() {
   local volumes="" env="" cargo_home dir quote
   if [[ -n "${GO_VERSION:-}" && -n "${GOPATH:-}" ]]; then
-    mkdir -p "$GOPATH/pkg" 2>/dev/null || true
-    [[ ! -d "$GOPATH/pkg" ]] || volumes+=$'\n      - '"$GOPATH/pkg:$HOST_HOME/go/pkg"
+    if mkdir -p "$GOPATH/pkg" 2>/dev/null; then
+      volumes+=$'\n      - '"$GOPATH/pkg:$HOST_HOME/go/pkg"
+    else
+      echo "Warning: could not create toolchain cache directory $GOPATH/pkg; skipping mount." >&2
+    fi
   fi
   if [[ -n "${RUST_VERSION:-}" ]]; then
     cargo_home="${CARGO_HOME:-$HOME/.cargo}"
     local mounted=false
     for dir in registry git; do
-      [[ -d "$cargo_home/$dir" ]] || continue
-      volumes+=$'\n      - '"$cargo_home/$dir:$cargo_home/$dir"
-      mounted=true
+      if mkdir -p "$cargo_home/$dir" 2>/dev/null; then
+        volumes+=$'\n      - '"$cargo_home/$dir:$cargo_home/$dir"
+        mounted=true
+      else
+        echo "Warning: could not create toolchain cache directory $cargo_home/$dir; skipping mount." >&2
+      fi
     done
     # Point cargo at the mirrored directory when it is mounted or lives in the
     # home directory, where the container user can create it.

@@ -160,7 +160,7 @@ rc=0; err=$("$TMP/out/usr/local/bin/rustc" 2>&1) || rc=$?
 assert_eq "$rc" 1 'installed stub exit'
 grep -Fq 'rust toolchain is not installed' <<< "$err"
 
-# Compose override: mounts only for a toolchain that is on and a directory that exists.
+# Compose override: resolved toolchains create and mount their host caches.
 home="$TMP/home"; mkdir -p "$home"/{.claude,.codex,.pi/agent,.vibe,.config/opencode,.local/share/opencode}
 render() { # VAR=value... -> compose config of the base file plus the toolchain override
   (
@@ -182,6 +182,7 @@ render() { # VAR=value... -> compose config of the base file plus the toolchain 
 out=$(render)
 if grep -Fq "go/pkg" <<< "$out"; then echo 'go cache mounted while Go is off' >&2; exit 1; fi
 if grep -Fq 'CARGO_HOME' <<< "$out"; then echo 'CARGO_HOME set while Rust is off' >&2; exit 1; fi
+[[ ! -e "$home/go" && ! -e "$home/.cargo" ]]
 grep -Eq '^        GO_VERSION: ""$|^        GO_VERSION: ' <<< "$out"
 
 out=$(render GO_VERSION=go1.26.0 "GOPATH=$home/go")
@@ -189,29 +190,46 @@ grep -Fq "source: $home/go/pkg" <<< "$out"
 grep -Fq "target: $home/go/pkg" <<< "$out"
 [[ -d "$home/go/pkg" ]]
 if grep -Fq 'CARGO_HOME' <<< "$out"; then echo 'CARGO_HOME set while Rust is off' >&2; exit 1; fi
+# A failed Go cache creation warns once and leaves the rest of the override usable.
+printf 'file\n' > "$TMP/go-fail"
+out=$(render GO_VERSION=go1.26.0 "GOPATH=$TMP/go-fail" 2>"$TMP/go-warn")
+if grep -Fq "source: $TMP/go-fail/pkg" <<< "$out"; then echo 'failed go cache mounted' >&2; exit 1; fi
+[[ $(wc -l < "$TMP/go-warn" | tr -d ' ') == 1 ]]
+grep -Fq "Warning: could not create toolchain cache directory $TMP/go-fail/pkg" "$TMP/go-warn"
 
-# Rust on, host cargo directories missing: no mounts, and CARGO_HOME stays in the
-# home directory.
+# Rust on creates and mounts both cache directories, even without host Rust.
 out=$(render RUST_VERSION=1.85.0)
-if grep -Fq '.cargo/registry' <<< "$out"; then echo 'missing cargo dir was mounted' >&2; exit 1; fi
+[[ -d "$home/.cargo/registry" && -d "$home/.cargo/git" ]]
+grep -Fq "source: $home/.cargo/registry" <<< "$out"
+grep -Fq "target: $home/.cargo/registry" <<< "$out"
+grep -Fq "source: $home/.cargo/git" <<< "$out"
+grep -Fq "target: $home/.cargo/git" <<< "$out"
 grep -Fq "CARGO_HOME: $home/.cargo" <<< "$out"
 if grep -Fq "go/pkg" <<< "$out"; then echo 'go cache mounted while Go is off' >&2; exit 1; fi
-# Only the directories that exist are mounted.
-mkdir -p "$home/.cargo/registry"
-out=$(render RUST_VERSION=1.85.0)
-grep -Fq "source: $home/.cargo/registry" <<< "$out"
-if grep -Fq "$home/.cargo/git" <<< "$out"; then echo 'missing cargo git dir was mounted' >&2; exit 1; fi
-mkdir -p "$home/.cargo/git"
-out=$(render RUST_VERSION=1.85.0)
-grep -Fq "target: $home/.cargo/git" <<< "$out"
+# An off toolchain creates and mounts nothing, even after a resolved render.
+rm -rf "$home/.cargo" "$home/go"
+out=$(render)
+[[ ! -e "$home/go" && ! -e "$home/.cargo" ]]
+if grep -Fq "$home/.cargo/" <<< "$out"; then echo 'cargo cache mounted while Rust is off' >&2; exit 1; fi
+if grep -Fq "$home/go/pkg" <<< "$out"; then echo 'go cache mounted while Go is off' >&2; exit 1; fi
 # A custom host CARGO_HOME is mirrored at the same path.
-mkdir -p "$TMP/cargo-custom/registry"
 out=$(render RUST_VERSION=1.85.0 "CARGO_HOME=$TMP/cargo-custom")
+[[ -d "$TMP/cargo-custom/registry" && -d "$TMP/cargo-custom/git" ]]
 grep -Fq "source: $TMP/cargo-custom/registry" <<< "$out"
+grep -Fq "source: $TMP/cargo-custom/git" <<< "$out"
 grep -Fq "target: $TMP/cargo-custom/registry" <<< "$out"
+grep -Fq "target: $TMP/cargo-custom/git" <<< "$out"
 grep -Fq "CARGO_HOME: $TMP/cargo-custom" <<< "$out"
 grep -Fq "$TMP/cargo-custom/bin:" <<< "$out"   # PATH carries the mirrored cargo bin directory
 grep -Eq "PATH: .*/usr/local/custom-bin:/usr/local/go/bin:/usr/local/cargo/bin:" <<< "$out"
+# A failed cache directory creation skips that mount without losing the other.
+mkdir -p "$TMP/cargo-fail"
+printf 'file\n' > "$TMP/cargo-fail/registry"
+out=$(render RUST_VERSION=1.85.0 "CARGO_HOME=$TMP/cargo-fail" 2>"$TMP/cargo-warn")
+grep -Fq "source: $TMP/cargo-fail/git" <<< "$out"
+if grep -Fq "source: $TMP/cargo-fail/registry" <<< "$out"; then echo 'failed cargo cache mounted' >&2; exit 1; fi
+[[ $(wc -l < "$TMP/cargo-warn" | tr -d ' ') == 1 ]]
+grep -Fq "Warning: could not create toolchain cache directory $TMP/cargo-fail/registry" "$TMP/cargo-warn"
 
 # The entrypoint hands the container's CARGO_HOME to the mirrored user, and
 # only that directory.

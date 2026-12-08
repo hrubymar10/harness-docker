@@ -64,8 +64,9 @@ user's temporary files to sandbox processes.
 - Harness state directories are read-write and may contain authentication or
   session data.
 - Network egress is unrestricted.
-- With Rust on, the host's cargo `registry/` and `git/` directories are mounted
-  read-write, like `GOPATH/pkg`, and so enter the derived bind-mount allowlist.
+- With Rust on, the host's cargo `registry/` and `git/` directories are created
+  if missing and mounted read-write, like `GOPATH/pkg`, and so enter the derived
+  bind-mount allowlist when creation succeeds.
   An edit made inside the sandbox can change dependency sources that the host
   later compiles.
 - TLS trust comes from the image's OS store, which every rebuild upgrades.
