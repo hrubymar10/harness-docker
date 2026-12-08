@@ -133,10 +133,10 @@ print_toolchain_summary() {
 # This also runs during status/configuration, where creating empty cache dirs
 # is harmless and keeps the rendered mount allowlist consistent with builds.
 # Prints YAML on stdout, nothing when there is nothing to add.
-# The cargo registry/git and Go package caches are mounted read-write from the
-# host (see docs/security.md, Known limitations).
+# The cargo registry/git, Go package and sccache caches are mounted read-write
+# from the host (see docs/security.md, Known limitations).
 toolchain_compose_yaml() {
-  local volumes="" env="" cargo_home dir quote
+  local volumes="" env="" cargo_home dir quote sccache_dir sccache_size sccache_ok mirror_cargo
   if [[ -n "${GO_VERSION:-}" && -n "${GOPATH:-}" ]]; then
     if mkdir -p "$GOPATH/pkg" 2>/dev/null; then
       volumes+=$'\n      - '"$GOPATH/pkg:$HOST_HOME/go/pkg"
@@ -155,15 +155,54 @@ toolchain_compose_yaml() {
         echo "Warning: could not create toolchain cache directory $cargo_home/$dir; skipping mount." >&2
       fi
     done
-    # Point cargo at the mirrored directory when it is mounted or lives in the
-    # home directory, where the container user can create it.
+    # Shared sccache compile cache: create and mount the host directory like
+    # the cargo caches. Only a directory that could be created gets a mount
+    # and the sccache environment: without the mount the container-side cache
+    # would be unsynchronized and an unusable path would break the entrypoint,
+    # so Rust then builds normally without the wrapper. SCCACHE=no skips all
+    # of it; anything else but yes warns and is treated as yes.
+    sccache_dir="${SCCACHE_DIR:-$HOST_HOME/.cache/sccache}"
+    sccache_size="${SCCACHE_CACHE_SIZE:-20G}"
+    sccache_ok=false
+    case "${SCCACHE:-yes}" in
+      yes) ;;
+      no) ;;
+      *)
+        echo "Warning: SCCACHE must be yes or no (got '${SCCACHE}'); treating it as yes." >&2 ;;
+    esac
+    if [[ "${SCCACHE:-yes}" != no ]]; then
+      if mkdir -p "$sccache_dir" 2>/dev/null; then
+        volumes+=$'\n      - '"$sccache_dir:$sccache_dir"
+        sccache_ok=true
+      else
+        echo "Warning: could not create toolchain cache directory $sccache_dir; skipping mount and sccache." >&2
+      fi
+    fi
+    quote="'"
+    mirror_cargo=false
     if [[ "$mounted" == true || "$cargo_home" == "$HOST_HOME"/* ]]; then
-      quote="'"
-      # PATH is spelled out because a Compose environment cannot extend the
-      # image's PATH; it matches the image's order with this directory added
-      # after /usr/local/cargo/bin, so cargo install --root binaries resolve.
-      env=$'\n    environment:\n      CARGO_HOME: '"'${cargo_home//$quote/$quote$quote}'"
-      env+=$'\n      PATH: '"'$HOST_HOME/.local/bin:/usr/local/custom-bin:/usr/local/go/bin:/usr/local/cargo/bin:${cargo_home//$quote/$quote$quote}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'"
+      mirror_cargo=true
+    fi
+    if [[ "$sccache_ok" == true || "$mirror_cargo" == true ]]; then
+      env=$'\n    environment:'
+      # The sccache settings apply whenever Rust is on, whether or not the
+      # cargo caches could be mirrored: the wrapper is what makes builds share
+      # results.
+      if [[ "$sccache_ok" == true ]]; then
+        env+=$'\n      RUSTC_WRAPPER: sccache'
+        env+=$'\n      SCCACHE_DIR: '"'${sccache_dir//$quote/$quote$quote}'"
+        env+=$'\n      CARGO_INCREMENTAL: \'0\''
+        env+=$'\n      SCCACHE_CACHE_SIZE: '"'${sccache_size//$quote/$quote$quote}'"
+      fi
+      # Point cargo at the mirrored directory when it is mounted or lives in
+      # the home directory, where the container user can create it.
+      if [[ "$mirror_cargo" == true ]]; then
+        # PATH is spelled out because a Compose environment cannot extend the
+        # image's PATH; it matches the image's order with this directory added
+        # after /usr/local/cargo/bin, so cargo install --root binaries resolve.
+        env+=$'\n      CARGO_HOME: '"'${cargo_home//$quote/$quote$quote}'"
+        env+=$'\n      PATH: '"'$HOST_HOME/.local/bin:/usr/local/custom-bin:/usr/local/go/bin:/usr/local/cargo/bin:${cargo_home//$quote/$quote$quote}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'"
+      fi
     fi
   fi
   [[ -n "$volumes$env" ]] || return 0

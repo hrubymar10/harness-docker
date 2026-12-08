@@ -53,7 +53,8 @@ layers otherwise; pass `--no-cache` for a full rebuild. Successful builds also t
 The Go and Rust toolchains are optional and switched by `GO_TOOLCHAIN` and
 `RUST_TOOLCHAIN` (`yes`, `auto`, or `no`; default `auto`, which installs a
 toolchain only when the host has it; Rust also brings `cargo-audit`,
-`cargo-deny`, and `cmake`). A toolchain that is off leaves stub
+`cargo-deny`, `cmake`, and a shared `sccache` compile cache). A toolchain that
+is off leaves stub
 commands that explain how to enable it. See
 [Language toolchains](docs/setup.md#language-toolchains).
 

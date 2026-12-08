@@ -165,7 +165,7 @@ home="$TMP/home"; mkdir -p "$home"/{.claude,.codex,.pi/agent,.vibe,.config/openc
 render() { # VAR=value... -> compose config of the base file plus the toolchain override
   (
     export HOST_HOME="$home" HOME="$home"
-    unset GOPATH CARGO_HOME GO_VERSION RUST_VERSION
+    unset GOPATH CARGO_HOME SCCACHE SCCACHE_DIR SCCACHE_CACHE_SIZE GO_VERSION RUST_VERSION
     for kv in "$@"; do export "${kv?}"; done
     # shellcheck source=bin/lib/toolchains.sh
     source "$ROOT/bin/lib/toolchains.sh"
@@ -231,11 +231,78 @@ if grep -Fq "source: $TMP/cargo-fail/registry" <<< "$out"; then echo 'failed car
 [[ $(wc -l < "$TMP/cargo-warn" | tr -d ' ') == 1 ]]
 grep -Fq "Warning: could not create toolchain cache directory $TMP/cargo-fail/registry" "$TMP/cargo-warn"
 
+# sccache: Rust on creates, mounts and configures the shared compile cache,
+# even when the cargo caches cannot be mirrored.
+rm -rf "$home/.cache"
+out=$(render RUST_VERSION=1.85.0)
+[[ -d "$home/.cache/sccache" ]]
+grep -Fq "source: $home/.cache/sccache" <<< "$out"
+grep -Fq "target: $home/.cache/sccache" <<< "$out"
+grep -Fq 'RUSTC_WRAPPER: sccache' <<< "$out"
+grep -Fq "SCCACHE_DIR: $home/.cache/sccache" <<< "$out"
+grep -Eq 'CARGO_INCREMENTAL: "?0"?' <<< "$out"
+grep -Fq 'SCCACHE_CACHE_SIZE: 20G' <<< "$out"
+out=$(render RUST_VERSION=1.85.0 "CARGO_HOME=$TMP/cargo-fail")
+grep -Fq 'RUSTC_WRAPPER: sccache' <<< "$out"
+grep -Fq "SCCACHE_DIR: $home/.cache/sccache" <<< "$out"
+# Overrides for the directory and the size cap are respected.
+rm -rf "$TMP/sccache-custom"
+out=$(render RUST_VERSION=1.85.0 "SCCACHE_DIR=$TMP/sccache-custom" SCCACHE_CACHE_SIZE=10G)
+[[ -d "$TMP/sccache-custom" ]]
+grep -Fq "source: $TMP/sccache-custom" <<< "$out"
+grep -Fq "target: $TMP/sccache-custom" <<< "$out"
+grep -Fq "SCCACHE_DIR: $TMP/sccache-custom" <<< "$out"
+grep -Fq 'SCCACHE_CACHE_SIZE: 10G' <<< "$out"
+if grep -Fq "$home/.cache/sccache" <<< "$out"; then echo 'default sccache dir used despite override' >&2; exit 1; fi
+# A failed sccache directory creation warns, adds no mount and, unlike the
+# cargo caches, no sccache environment at all: the CARGO_HOME/PATH part stays
+# as before and Rust builds normally without the wrapper.
+printf 'file\n' > "$TMP/sccache-fail"
+out=$(render RUST_VERSION=1.85.0 "SCCACHE_DIR=$TMP/sccache-fail" "CARGO_HOME=$TMP/cargo-ok" 2>"$TMP/sccache-warn")
+if grep -Fq "source: $TMP/sccache-fail" <<< "$out"; then echo 'failed sccache cache mounted' >&2; exit 1; fi
+if grep -Eq 'RUSTC_WRAPPER|SCCACHE_|CARGO_INCREMENTAL' <<< "$out"; then echo 'sccache env set despite unusable cache dir' >&2; exit 1; fi
+grep -Fq "CARGO_HOME: $TMP/cargo-ok" <<< "$out"
+grep -Fq "$TMP/cargo-ok/bin:" <<< "$out"
+grep -Fq "Warning: could not create toolchain cache directory $TMP/sccache-fail" "$TMP/sccache-warn"
+out=$(render RUST_VERSION=1.85.0 "SCCACHE_DIR=$TMP/sccache-fail" 2>"$TMP/sccache-warn2")
+if grep -Eq 'RUSTC_WRAPPER|SCCACHE_|CARGO_INCREMENTAL' <<< "$out"; then echo 'sccache env set despite unusable cache dir' >&2; exit 1; fi
+grep -Fq "CARGO_HOME: $home/.cargo" <<< "$out"
+grep -Fq "Warning: could not create toolchain cache directory $TMP/sccache-fail" "$TMP/sccache-warn2"
+# Rust off: no sccache directory, mount or environment variable.
+rm -rf "$home/.cache" "$TMP/sccache-custom"
+out=$(render)
+[[ ! -e "$home/.cache/sccache" && ! -e "$TMP/sccache-custom" ]]
+if grep -Fq 'SCCACHE' <<< "$out"; then echo 'sccache set while Rust is off' >&2; exit 1; fi
+if grep -Fq 'RUSTC_WRAPPER' <<< "$out"; then echo 'RUSTC_WRAPPER set while Rust is off' >&2; exit 1; fi
+if grep -Fq 'CARGO_INCREMENTAL' <<< "$out"; then echo 'CARGO_INCREMENTAL set while Rust is off' >&2; exit 1; fi
+# SCCACHE=no opts out entirely: no directory, no mount, none of the four
+# environment variables, even with a usable default path.
+rm -rf "$home/.cache"
+out=$(render RUST_VERSION=1.85.0 SCCACHE=no)
+[[ ! -e "$home/.cache/sccache" ]]
+if grep -Eq 'RUSTC_WRAPPER|SCCACHE_|CARGO_INCREMENTAL' <<< "$out"; then echo 'sccache env set despite SCCACHE=no' >&2; exit 1; fi
+if grep -Fq "$home/.cache/sccache" <<< "$out"; then echo 'sccache mounted despite SCCACHE=no' >&2; exit 1; fi
+# An invalid SCCACHE value warns and is treated as yes.
+out=$(render RUST_VERSION=1.85.0 SCCACHE=maybe 2>"$TMP/sccache-mode-warn")
+grep -Fq 'RUSTC_WRAPPER: sccache' <<< "$out"
+[[ -d "$home/.cache/sccache" ]]
+[[ $(wc -l < "$TMP/sccache-mode-warn" | tr -d ' ') == 1 ]]
+grep -Fq "Warning: SCCACHE must be yes or no (got 'maybe')" "$TMP/sccache-mode-warn"
+rm -rf "$home/.cache"
+
 # The entrypoint hands the container's CARGO_HOME to the mirrored user, and
-# only that directory.
+# only that directory; mounted host cache directories are never chowned. A
+# bind mount landing below $HOST_HOME/.cache would otherwise leave that parent
+# root-owned, so the entrypoint creates and chowns exactly that directory
+# (non-recursively) and never the sccache directory itself.
 grep -Fq 'chown "$HOST_USER:$HOST_USER" "$CARGO_HOME"' "$ROOT/scripts/entrypoint.sh"
-# cargo-audit, cargo-deny and cmake come only with Rust, as Alpine packages.
-grep -Fq 'if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cargo-deny cmake; fi' "$ROOT/Dockerfile"
+grep -Fq 'mkdir -p "$HOST_HOME/.cache"' "$ROOT/scripts/entrypoint.sh"
+grep -Fq 'chown "$HOST_USER:$HOST_USER" "$HOST_HOME/.cache"' "$ROOT/scripts/entrypoint.sh"
+if grep -Eq 'chown.*-R.*"$HOST_HOME/\.cache"' "$ROOT/scripts/entrypoint.sh"; then echo 'entrypoint must not chown .cache recursively' >&2; exit 1; fi
+if grep -Fq 'SCCACHE_DIR' "$ROOT/scripts/entrypoint.sh"; then echo 'entrypoint must not touch the sccache directory' >&2; exit 1; fi
+# cargo-audit, cargo-deny, cmake and sccache come only with Rust, as Alpine
+# packages.
+grep -Fq 'if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cargo-deny cmake sccache; fi' "$ROOT/Dockerfile"
 if grep -E 'cargo install[^#]*(cargo-audit|cargo-deny)' "$ROOT/Dockerfile" >/dev/null; then echo 'cargo-audit/deny must not be cargo-installed' >&2; exit 1; fi
 # The image keeps the host-mirrored bin directories ahead of the toolchains.
 awk '/^ENV PATH="\/usr\/local\/go\/bin/ {g=NR} /^ENV PATH="\$\{HOST_HOME\}\/.local\/bin/ {l=NR} END {exit !(g && l && l > g)}' "$ROOT/Dockerfile"

@@ -11,6 +11,12 @@ OPENCODE_DATA_DIR="${XDG_DATA_HOME:-$HOST_HOME/.local/share}/opencode"
 
 mkdir -p "$HOST_HOME" "$CODEX_HOME_DIR" "$PI_CODING_AGENT_DIR" "$VIBE_HOME_DIR" \
   "$OPENCODE_CONFIG_DIR" "$OPENCODE_DATA_DIR"
+# $HOST_HOME/.cache would be created root-owned by Docker when a bind mount
+# lands below it (the sccache mount), and then go build, pip, uv or Playwright
+# cannot create their own cache directories inside it. Chown only the directory
+# itself, never the mounted host subdirectories.
+mkdir -p "$HOST_HOME/.cache"
+chown "$HOST_USER:$HOST_USER" "$HOST_HOME/.cache" 2>/dev/null || true
 chown "$HOST_USER:$HOST_USER" \
   "$HOST_HOME" "$CODEX_HOME_DIR" "$PI_CODING_AGENT_DIR" "$VIBE_HOME_DIR" \
   "$OPENCODE_CONFIG_DIR" "$OPENCODE_DATA_DIR" \

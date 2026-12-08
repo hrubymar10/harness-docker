@@ -121,7 +121,8 @@ therefore does not build in the sandbox, because `RUSTUP_HOME` is read-only; set
 `RUST_VERSION` to that pin and rebuild. `EXTRA_GO_PACKAGES` and
 `EXTRA_CARGO_PACKAGES` (`cargo install --locked`) add packages and are errors
 while their toolchain is off. A Rust image also carries `cargo-audit`,
-`cargo-deny`, and `cmake` from Alpine's prebuilt packages (none depends on
+`cargo-deny`, `cmake`, and `sccache` from Alpine's prebuilt packages (none
+depends on
 Alpine's own `rust` or `cargo`, so none shadows the rustup toolchain);
 `cargo-deny` needs `git`, which the base image already has. They are installed
 only when Rust is on.
@@ -139,10 +140,35 @@ Caches follow the toolchain through a Compose override the controller adds.
 When a toolchain resolves to a version, the controller creates missing host
 cache directories and mounts them: `${GOPATH}/pkg` at `~/go/pkg` for Go, and
 `registry` and `git` under `${CARGO_HOME:-~/.cargo}` at the same paths for Rust.
+With Rust on it also creates and mounts
+`${SCCACHE_DIR:-~/.cache/sccache}` at the same path, so `sccache` shares one
+compile cache across all sandbox containers and generations. Host builds do
+not share it: on macOS the host rustc targets darwin while the container
+targets linux, and on Linux the container uses a `*-linux-musl` toolchain
+where the host is usually `*-linux-gnu`, so the cache keys never match — but
+a host sccache on Linux defaults to the same `~/.cache/sccache` directory and
+therefore shares this directory and its size cap. The controller sets
+`RUSTC_WRAPPER=sccache`, `SCCACHE_DIR`, `SCCACHE_CACHE_SIZE`
+(`$SCCACHE_CACHE_SIZE:-20G` caps the cache, after which sccache evicts the
+oldest entries), and `CARGO_INCREMENTAL=0`, because sccache cannot cache
+incremental compilation artifacts: with incremental builds on, the recompiles
+they trigger bypass the shared cache and are as slow as without it, so the
+setting trades slower edits inside one crate for a cache that serves every
+build — one that saves each worktree or worker from recompiling the same
+dependencies into its own `target/`. The wrapper is set whenever
+Rust is on and `SCCACHE` is not `no`; the injected `RUSTC_WRAPPER` overrides
+a project's `[build] rustc-wrapper` in `.cargo/config.toml`, and `SCCACHE=no`
+is the way to keep that project setting effective.
+`SCCACHE=yes|no` (default `yes`) turns the whole feature off: with `no`, no
+directory is created, nothing is mounted, and none of the four environment
+variables is set. `SCCACHE_DIR` and `SCCACHE_CACHE_SIZE` can also be
+overridden in `config/.env`.
 It also creates these directories when rendering configuration for commands
 such as `status`; they are empty until the toolchain uses them. If a directory
 cannot be created, the controller warns and skips only that mount so the build
-can continue. An off toolchain creates and mounts nothing. With Rust on,
+can continue; a sccache directory that cannot be created also leaves out the
+sccache environment, so Rust builds normally without the wrapper. An off
+toolchain creates and mounts nothing. With Rust on,
 `CARGO_HOME` in the container points to the host path (the entrypoint makes
 that directory writable for the container user), and `$CARGO_HOME/bin` joins
 `PATH` after `/usr/local/cargo/bin`.

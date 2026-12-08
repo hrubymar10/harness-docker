@@ -68,7 +68,10 @@ user's temporary files to sandbox processes.
   if missing and mounted read-write, like `GOPATH/pkg`, and so enter the derived
   bind-mount allowlist when creation succeeds.
   An edit made inside the sandbox can change dependency sources that the host
-  later compiles.
+  later compiles. The sccache cache directory
+  (`${SCCACHE_DIR:-~/.cache/sccache}`) is mounted read-write too and shared by
+  every sandbox container and generation, so a sandbox can write cache entries,
+  including compromised ones, that other builds then reuse.
 - TLS trust comes from the image's OS store, which every rebuild upgrades.
   Programs that ship their own root store, such as Node's bundled store, the
   harness CLIs built on embedded runtimes, and browsers installed through
