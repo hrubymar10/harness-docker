@@ -30,4 +30,14 @@ if [ -n "${CARGO_HOME:-}" ] && [ "$CARGO_HOME" != /usr/local/cargo ]; then
   esac
 fi
 
+# A caller's per-session directory (HARNESS_DOCKER_PATH_PREPEND, already checked
+# by the launcher) stays first: the session wrapper exports it, and this puts it
+# back after the resets above. Not added twice.
+if [ -n "${HARNESS_DOCKER_PATH_PREPEND:-}" ]; then
+  case ":$PATH:" in
+    *:"$HARNESS_DOCKER_PATH_PREPEND":*) ;;
+    *) PATH="$HARNESS_DOCKER_PATH_PREPEND:$PATH" ;;
+  esac
+fi
+
 export PATH

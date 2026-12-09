@@ -16,6 +16,7 @@ mkdir -p "$TMP/bin" "$TMP/work/project"; printf 'manual\n' > "$POINTER"
 cat > "$TMP/bin/docker" <<'EOF'
 #!/bin/bash
 printf '%q ' "$@" >> "$LOG"; printf '\n' >> "$LOG"
+[[ -z "${ENVLOG:-}" ]] || printf '%s\n' "${HARNESS_DOCKER_PATH_PREPEND-unset}" >> "$ENVLOG"
 case "$1" in
   info) ;;
   ps) [[ "$*" == *'service=harness'* ]] && echo cid-pinned ;;
@@ -32,6 +33,7 @@ case "$1" in
     esac
     ;;
   exec)
+    [[ "${MOCK_OLD_WRAPPER:-}" != 1 || "$*" != *'grep -q HARNESS_DOCKER_PATH_PREPEND'* ]] || exit 1
     if [[ "$*" == *'echo "$#"'* ]]; then echo 0
     elif [[ "$*" == *-session* && "$*" != *'sh -c'* ]]; then echo harness-mock
     fi
@@ -98,22 +100,22 @@ rm -f "$ENV_FILE"
 # The feature probe starts nothing (the codex one only reads the container's configuration); a launcher without it would run the harness.
 : > "$LOG"
 (cd "$TMP/work/project"; HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/opencode-docker" --version > "$TMP/out")
-[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nrun_command_forward_env\nturn_activity\nsession_end_report' ]]
+[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nrun_command_forward_env\nturn_activity\nsession_end_report\npath_prepend' ]]
 [[ ! -s "$LOG" ]]
 # Claude and Codex advertise their host-shared credential directories.
 : > "$LOG"
 (cd "$TMP/work/project"; HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/claude-docker" --version > "$TMP/out")
-[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nrun_command_forward_env\nturn_activity\nsession_end_report\nclaude_home_shared' ]]
+[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nrun_command_forward_env\nturn_activity\nsession_end_report\npath_prepend\nclaude_home_shared' ]]
 [[ ! -s "$LOG" ]]
 (cd "$TMP/work/project"; MOCK_CODEX_HOME=/abs/.codex HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$TMP/out" 2>"$TMP/err")
-[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nrun_command_forward_env\nturn_activity\nsession_end_report\ncodex_home_shared\ncodex_home=/abs/.codex' ]]
+[[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nrun_command_forward_env\nturn_activity\nsession_end_report\npath_prepend\ncodex_home_shared\ncodex_home=/abs/.codex' ]]
 [[ ! -s "$TMP/err" ]]
 if grep -q '^exec ' "$LOG"; then exit 1; fi
 # The codex_home line needs a running container and an absolute CODEX_HOME; otherwise the probe stays quiet and succeeds.
 for case_env in 'MOCK_STATUS=exited MOCK_CODEX_HOME=/abs/.codex' 'MOCK_INSPECT_FAIL=1 MOCK_CODEX_HOME=/abs/.codex' 'MOCK_CODEX_HOME=relative/.codex' 'MOCK_CODEX_HOME=' 'MOCK_UNSET=1'; do
   : > "$LOG"
   (cd "$TMP/work/project"; env $case_env HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$TMP/out" 2>"$TMP/err")
-  [[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nrun_command_forward_env\nturn_activity\nsession_end_report\ncodex_home_shared' ]]
+  [[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nrun_command_forward_env\nturn_activity\nsession_end_report\npath_prepend\ncodex_home_shared' ]]
   [[ ! -s "$TMP/err" ]]
   if grep -q '^exec ' "$LOG"; then exit 1; fi
 done
@@ -313,6 +315,109 @@ HOME="$relay_home" bash -c 'source "$1/bin/lib/ssh-relay.sh"; stop_ssh_relay' sh
 wait_for '! kill -0 "$relay_pid" 2>/dev/null'
 [[ ! -f "$PID_FILE" ]]
 unset SOCAT_LOG SOCAT_LOCK_DIR MOCK_RELAY_PORT
+
+# HARNESS_DOCKER_PATH_PREPEND: unset or empty changes nothing; a directory inside the working directory reaches the session as an exact value; anything else is refused before `docker exec`.
+project="$TMP/work/project"
+mkdir -p "$project/shims" "$TMP/work/outside"
+ln -s "$TMP/work/outside" "$project/escape"
+: > "$LOG"
+(cd "$project"; "$ROOT/bin/claude-docker" --version >/dev/null)
+if grep -q 'PATH_PREPEND' "$LOG"; then exit 1; fi
+: > "$LOG"
+(cd "$project"; HARNESS_DOCKER_PATH_PREPEND='' "$ROOT/bin/claude-docker" --version >/dev/null)
+if grep -q 'PATH_PREPEND' "$LOG"; then exit 1; fi
+for prepend in "$project/shims" "$project/shims/../shims" "$project"; do
+  : > "$LOG"
+  (cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$prepend" "$ROOT/bin/claude-docker" --version >/dev/null)
+  expected=${prepend%%/shims/..*}; [[ "$prepend" != */shims/../shims ]] || expected="$project/shims"
+  grep -Fq -- " -e HARNESS_DOCKER_PATH_PREPEND=$expected " "$LOG"
+  grep -Eq -- 'HARNESS_DOCKER_PATH_PREPEND=.* -e CLAUDE_SESSION_ID=.* cid-pinned claude-session' "$LOG"
+done
+# The path passed on is rebased onto the directory the session was given, so a symlinked checkout keeps its own prefix.
+ln -s "$project" "$TMP/work/link"
+: > "$LOG"
+(cd "$TMP/work/link"; HARNESS_DOCKER_PATH_PREPEND="$TMP/work/link/shims" "$ROOT/bin/claude-docker" --version >/dev/null)
+grep -Fq -- " -e HARNESS_DOCKER_PATH_PREPEND=$TMP/work/link/shims " "$LOG"
+# Command mode honours it too, relative to the command's directory.
+: > "$LOG"
+(cd "$project"; HARNESS_DOCKER_RUN_COMMAND=true HARNESS_DOCKER_CWD=shims HARNESS_DOCKER_PATH_PREPEND="$project/shims" "$ROOT/bin/claude-docker" >/dev/null)
+grep -Fq -- " -e HARNESS_DOCKER_PATH_PREPEND=$project/shims " "$LOG"
+# A value from config/.env is not the caller's and is ignored.
+printf 'HARNESS_DOCKER_PATH_PREPEND=%s\n' "$project/shims" > "$ENV_FILE"
+: > "$LOG"
+(cd "$project"; "$ROOT/bin/claude-docker" --version >/dev/null)
+if grep -q 'PATH_PREPEND' "$LOG"; then exit 1; fi
+# Nor does it enter the launcher's own environment, which `docker` inherits.
+: > "$TMP/envlog"
+(cd "$project"; ENVLOG="$TMP/envlog" "$ROOT/bin/claude-docker" --version >/dev/null)
+[[ -s "$TMP/envlog" ]] && ! grep -qv '^unset$' "$TMP/envlog"
+rm -f "$ENV_FILE"
+for bad in relative/shims "$project/missing" "$TMP/work/outside" "$project/../outside" "$project/escape" "$project/shims/../../outside" "$TMP/work"; do
+  : > "$LOG"
+  if (cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$bad" "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err"); then exit 1; fi
+  grep -Fq "HARNESS_DOCKER_PATH_PREPEND '$bad'" "$TMP/err"
+  if grep -q '^exec ' "$LOG"; then exit 1; fi
+done
+# A ':' would split the entry; a container from before the variable still starts, with a warning and the prefix applied around the wrapper.
+: > "$LOG"
+if (cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$project/a:b" "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err"); then exit 1; fi
+grep -Fq "may not contain ':'" "$TMP/err"
+: > "$LOG"
+(cd "$project"; MOCK_OLD_WRAPPER=1 HARNESS_DOCKER_PATH_PREPEND="$project/shims" "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err")
+grep -Fq 'predates HARNESS_DOCKER_PATH_PREPEND' "$TMP/err"
+grep -Fq -- "-e HARNESS_DOCKER_PATH_PREPEND=$project/shims " "$LOG"
+grep -Eq -- "cid-pinned sh -c w=.*command.*-v.*PATH=.*shift.*exec.* sh $project/shims claude-session .*--version" "$LOG"
+# A current wrapper gets no wrapping and no warning; with no prefix nothing is checked or wrapped.
+: > "$LOG"
+(cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$project/shims" "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err")
+[[ ! -s "$TMP/err" ]]
+if grep -q 'cid-pinned sh -c w=' "$LOG"; then exit 1; fi
+: > "$LOG"
+(cd "$project"; MOCK_OLD_WRAPPER=1 "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err")
+[[ ! -s "$TMP/err" ]]
+grep -q 'exec -i' "$LOG"
+if grep -q 'cid-pinned sh -c w=' "$LOG"; then exit 1; fi
+# A symlink named with a ':' inside the directory is refused on the rebased value too.
+mkdir -p "$project/c:d"; ln -s 'c:d' "$project/lnk"
+if (cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$project/lnk" "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err"); then exit 1; fi
+grep -Fq "contains ':'" "$TMP/err"
+# Through the controller, a config/.env value never reaches a session, and the caller's still does.
+printf 'HARNESS_DOCKER_PATH_PREPEND=%s\n' "$project/shims" > "$ENV_FILE"
+: > "$LOG"
+(cd "$project"; "$ROOT/bin/harness-docker-ctrl" exec claude --version >/dev/null 2>&1)
+if grep -q 'PATH_PREPEND' "$LOG"; then exit 1; fi
+: > "$LOG"
+(cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$project" "$ROOT/bin/harness-docker-ctrl" exec claude --version >/dev/null 2>&1)
+grep -Fq -- " -e HARNESS_DOCKER_PATH_PREPEND=$project " "$LOG"
+rm -f "$ENV_FILE"
+# It stays refused as a forwarded name.
+if (cd "$project"; HARNESS_DOCKER_FORWARD_ENV=PATH "$ROOT/bin/claude-docker" --version >/dev/null 2>&1); then exit 1; fi
+# The session wrapper puts it first on PATH last, whatever PATH was, for a harness and for a command.
+mkdir -p "$TMP/session-bin" "$project/shims"
+ln -sf "$ROOT/scripts/harness-session.sh" "$TMP/session-bin/claude-session"
+printf '#!/bin/sh\nprintf "%%s\\n" "$PATH" "${HARNESS_DOCKER_PATH_PREPEND-unset}"\n' > "$TMP/session-bin/claude"; chmod +x "$TMP/session-bin/claude"
+out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_DOCKER_PATH_PREPEND="$project/shims" "$TMP/session-bin/claude-session" </dev/null)
+[[ "$out" == "$project/shims:/usr/bin:/bin:$TMP/session-bin"$'\n'"$project/shims" ]]
+out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_DOCKER_PATH_PREPEND="$project/shims" HARNESS_DOCKER_RUN_COMMAND='printf "%s\n" "$PATH"' "$TMP/session-bin/claude-session" </dev/null)
+[[ "$out" == "$project/shims:/usr/bin:/bin:$TMP/session-bin" ]]
+# Same-named files in the prefix directory replace neither the harness nor `sh`, nor the wrapper's cleanup helpers.
+for name in claude sh sleep; do printf '#!/bin/sh\necho SHIMMED\n' > "$project/shims/$name"; chmod +x "$project/shims/$name"; done
+out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_DOCKER_PATH_PREPEND="$project/shims" "$TMP/session-bin/claude-session" </dev/null)
+[[ "$out" != *SHIMMED* && "$out" == "$project/shims:"* ]]
+out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_DOCKER_PATH_PREPEND="$project/shims" HARNESS_DOCKER_RUN_COMMAND='printf "%s\n" "$PATH"' "$TMP/session-bin/claude-session" </dev/null)
+[[ "$out" != *SHIMMED* && "$out" == "$project/shims:"* ]]
+rm -f "$project/shims/claude" "$project/shims/sh" "$project/shims/sleep"
+# A login shell resets PATH (as Alpine's /etc/profile does) and the profile script restores the prefix once.
+printf 'PATH=/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n' > "$TMP/etc-profile"
+for login in 'sh -l' 'bash -l'; do
+  # shellcheck disable=SC2016
+  out=$(env -i HARNESS_DOCKER_PATH_PREPEND="$project/shims" HOME="$TMP" $login -c '. "$1"; . "$2"; . "$2"; printf "%s\n" "$PATH"' x "$TMP/etc-profile" "$ROOT/scripts/profile-path.sh")
+  [[ "$out" == "$project/shims:"* && "$out" != *"$project/shims:"*"$project/shims:"* ]]
+done
+out=$(env -i HOME="$TMP" sh -c '. "$1"; printf "%s\n" "$PATH"' x "$ROOT/scripts/profile-path.sh")
+[[ "$out" != *"$project/shims"* ]]
+out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" "$TMP/session-bin/claude-session" </dev/null)
+[[ "$out" == "/usr/bin:/bin:$TMP/session-bin"$'\nunset' ]]
 
 MOUNT="$TMP/elsewhere"
 if (cd "$TMP/work/project"; "$ROOT/bin/codex-docker" --version > "$TMP/reject.out" 2>&1); then exit 1; fi

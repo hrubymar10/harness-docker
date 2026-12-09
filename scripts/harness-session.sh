@@ -109,6 +109,21 @@ trap cleanup HUP TERM INT EXIT
 # Duplicate stdin before backgrounding so non-interactive callers keep a live
 # input stream while this shell remains resident for signal handling.
 exec 3<&0
+# A caller's per-session directory (HARNESS_DOCKER_PATH_PREPEND, already
+# checked by the launcher) goes first on PATH for the harness or command, which
+# starts below with the prefixed PATH in its own environment only. This shell's
+# PATH stays as it is, so the helpers of the cleanup trap (sleep, mktemp, ps)
+# never resolve through the caller's directory, and the programs started below
+# are resolved to absolute paths before the prefix applies, so a file of the
+# same name in that directory cannot replace them. The variable stays
+# exported: login shells that the harness starts reset PATH, and
+# scripts/profile-path.sh puts the directory back.
+CHILD_PATH=$PATH
+if [ -n "${HARNESS_DOCKER_PATH_PREPEND:-}" ]; then
+    CHILD_PATH="$HARNESS_DOCKER_PATH_PREPEND:$PATH"
+fi
+HARNESS_BIN=$(command -v "$HARNESS" 2>/dev/null) || HARNESS_BIN=$HARNESS
+SH_BIN=$(command -v sh 2>/dev/null) || SH_BIN="sh"
 # A command run replaces the harness: the launcher names the command in
 # HARNESS_DOCKER_RUN_COMMAND and nothing else starts. It is taken out of the
 # environment so that the command does not inherit its own text. The wait below
@@ -116,9 +131,9 @@ exec 3<&0
 if [ "${HARNESS_DOCKER_RUN_COMMAND+x}" = x ]; then
     RUN_COMMAND=$HARNESS_DOCKER_RUN_COMMAND
     unset HARNESS_DOCKER_RUN_COMMAND
-    sh -c "$RUN_COMMAND" <&3 &
+    PATH=$CHILD_PATH "$SH_BIN" -c "$RUN_COMMAND" <&3 &
 else
-    "$HARNESS" "$@" <&3 &
+    PATH=$CHILD_PATH "$HARNESS_BIN" "$@" <&3 &
 fi
 HARNESS_PID=$!
 wait "$HARNESS_PID" 2>/dev/null

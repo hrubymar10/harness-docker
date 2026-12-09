@@ -251,6 +251,8 @@ load_env_file() {
     elif [[ "$val" == "'"*"'" ]]; then val="${val#\'}"; val="${val%\'}"; fi
     case "$key" in
       http_proxy|https_proxy|no_proxy|all_proxy|ftp_proxy) ;;
+      # Only the launcher's caller may shadow commands for a session.
+      HARNESS_DOCKER_PATH_PREPEND) continue ;;
       *[abcdefghijklmnopqrstuvwxyz]*)
         continue
         ;;

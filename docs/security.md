@@ -94,6 +94,14 @@ user's temporary files to sandbox processes.
   The caller chooses the list; the launcher only refuses names that would change
   how the container starts or finds programs, or that would redirect a harness
   with a shared home (Claude Code, Codex) away from its mounted state directory.
+- `HARNESS_DOCKER_PATH_PREPEND` lets the launcher's caller put a directory first
+  on `PATH` for that one session, so it can shadow any command, including the
+  guarded `git` wrapper; the caller is trusted with that. The launcher limits
+  the directory to the session's working directory (canonical path, so `..` and
+  symlinks cannot leave it) and fails closed otherwise. It cannot come from
+  `config/.env`. The sandbox itself can write into the checkout, so a program
+  placed there before the session starts is run first; the check does not
+  vouch for the directory's contents.
 - A command run (`HARNESS_DOCKER_RUN_COMMAND`) gets a narrower environment than
   a harness session: the session variables, the command's own name, and the
   variables the caller itself lists in `HARNESS_DOCKER_FORWARD_ENV` reach

@@ -24,6 +24,8 @@ _load_harness_env() {
     [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
     case "$key" in
       http_proxy|https_proxy|no_proxy|all_proxy|ftp_proxy) ;;
+      # Only the launcher's caller may shadow commands for a session.
+      HARNESS_DOCKER_PATH_PREPEND) continue ;;
       *[abcdefghijklmnopqrstuvwxyz]*)
         continue
         ;;
@@ -84,7 +86,7 @@ _die() {
 # harness instead, and prints no feature. The codex probe also reads the running
 # container's configuration (see _print_codex_home), read-only.
 # Features of one harness's launcher only (HARNESS_EXTRA_FEATURES in harness.sh) follow them.
-HARNESS_DOCKER_FEATURES=(forward_env stop_on_signal run_command run_command_forward_env turn_activity session_end_report)
+HARNESS_DOCKER_FEATURES=(forward_env stop_on_signal run_command run_command_forward_env turn_activity session_end_report path_prepend)
 
 # HARNESS_DOCKER_FORWARD_ENV lists host variables, separated by whitespace or
 # commas, to hand to the harness for this one session. Only the names reach
@@ -168,6 +170,58 @@ _snapshot_forward_env() {
     fi
     _hd_names+=("$_hd_n"); _hd_values+=("$_hd_v")
   done
+}
+
+# The caller's per-session PATH prefix (see docs/lifecycle.md), read from the
+# launcher's own host environment before config/.env is loaded, so a config
+# file cannot shadow commands for a session. It is not a forwarded variable.
+_hd_path_prepend=""
+_snapshot_path_prepend() {
+  _hd_path_prepend="${HARNESS_DOCKER_PATH_PREPEND-}"
+}
+
+# Checks HARNESS_DOCKER_PATH_PREPEND and sets path_prepend_flags for `docker
+# exec`. Unset or empty adds nothing. A set value must be an absolute path to an
+# existing directory that, with `..` and symlinks resolved, is the session's
+# working directory or below it; anything else is refused and nothing starts.
+# Usage: _validate_path_prepend <exec_dir>
+_validate_path_prepend() {
+  local dir="$_hd_path_prepend" base real
+  path_prepend_flags=()
+  [[ -n "$dir" ]] || return 0
+  [[ "$dir" == /* ]] || {
+    _die "HARNESS_DOCKER_PATH_PREPEND '$dir' must be an absolute path to a directory inside the working directory."
+    return 1
+  }
+  [[ "$dir" != *:* ]] || {
+    _die "HARNESS_DOCKER_PATH_PREPEND '$dir' may not contain ':', which PATH would split into separate entries."
+    return 1
+  }
+  [[ -d "$dir" ]] || {
+    _die "HARNESS_DOCKER_PATH_PREPEND '$dir' is not an existing directory; it must be one inside the working directory."
+    return 1
+  }
+  real=$(cd -P -- "$dir" 2>/dev/null && pwd -P) || real=""
+  base=$(cd -P -- "$1" 2>/dev/null && pwd -P) || base=""
+  [[ -n "$real" && -n "$base" ]] || {
+    _die "HARNESS_DOCKER_PATH_PREPEND '$dir' cannot be resolved; it must be a directory inside the working directory."
+    return 1
+  }
+  if [[ "$real" != "$base" && "$real" != "${base%/}/"* ]]; then
+    _die "HARNESS_DOCKER_PATH_PREPEND '$dir' resolves to '$real', outside the working directory '$base'; it must be inside it."
+    return 1
+  fi
+  # Rebased onto the directory the session is given (-w), not the resolved one,
+  # so the container, which mounts the former, sees it. The working directory
+  # itself maps to exactly $1.
+  real="${1%/}${real#"$base"}"
+  # The rebased value is what PATH gets, so it may not hold a ':' either (a
+  # symlink named a:b inside the directory).
+  [[ "$real" != *:* ]] || {
+    _die "HARNESS_DOCKER_PATH_PREPEND '$dir' resolves to '$real', which contains ':' that PATH would split into separate entries."
+    return 1
+  }
+  path_prepend_flags=(-e "HARNESS_DOCKER_PATH_PREPEND=$real")
 }
 
 # Runs in the background job that becomes `docker exec`: it hands the snapshot
@@ -563,7 +617,7 @@ _harness_main() {
   local launch_flags_host_value relay_port exec_pid received_signal
   local stop_grace session_end_reported report_fd
   local end_fd_was_set end_fd_value grace_was_set grace_value
-  local command_mode="" command_cwd command_marker command_workdir exec_dir
+  local path_prepend_dir path_prepend_flags session_cmd command_mode="" command_cwd command_marker command_workdir exec_dir
   local -a command_env terminal_env
   local -a docker_flags launch_flags forward_env_flags
 
@@ -708,6 +762,11 @@ _harness_main() {
     return 1
   fi
 
+  path_prepend_dir="$workdir"
+  [[ -z "$command_mode" ]] || path_prepend_dir="$command_workdir"
+  path_prepend_flags=()
+  _validate_path_prepend "$path_prepend_dir" || return 1
+
   docker_user="${HARNESS_DOCKER_USER:-${HOST_USER:-$(whoami)}}"
   # shellcheck source=bin/lib/session-cleanup.sh
   source "$_LAUNCH_LIB_DIR/session-cleanup.sh"
@@ -719,6 +778,21 @@ _harness_main() {
     'grep -q HARNESS_DOCKER_RUN_COMMAND "$(command -v "$1")"' sh "$HARNESS_SESSION_WRAPPER" >/dev/null 2>&1; then
     _die "the harness container's session wrapper cannot run commands: rebuild it with bin/harness-docker-ctrl rebuild." || true
     return 126
+  fi
+
+  # A container still on an image from before HARNESS_DOCKER_PATH_PREPEND has a
+  # wrapper that ignores it. The checkout updates before the image is rebuilt,
+  # so that window always exists and a launch must not fail in it: the prefix
+  # is applied by a small `sh -c` around the wrapper instead, and a warning
+  # says that coverage is partial until the rebuild (the old image's login
+  # shells do not put the prefix back).
+  session_cmd=("$HARNESS_SESSION_WRAPPER")
+  # shellcheck disable=SC2016
+  if ((${#path_prepend_flags[@]} > 0)) && ! _container_exec exec "$container_id" sh -c \
+    'grep -q HARNESS_DOCKER_PATH_PREPEND "$(command -v "$1")"' sh "$HARNESS_SESSION_WRAPPER" >/dev/null 2>&1; then
+    echo "Warning: the harness container predates HARNESS_DOCKER_PATH_PREPEND; the directory is first on PATH for the session's own processes only, not for login shells. Rebuild with bin/harness-docker-ctrl rebuild for full coverage." >&2
+    # shellcheck disable=SC2016
+    session_cmd=(sh -c 'w=$(command -v "$2") || exit 127; PATH="$1:$PATH"; export PATH; shift 2; exec "$w" "$@"' sh "${path_prepend_flags[1]#HARNESS_DOCKER_PATH_PREPEND=}" "$HARNESS_SESSION_WRAPPER")
   fi
 
   reap_stale_sessions "$container_id" "$docker_user"
@@ -779,10 +853,11 @@ _harness_main() {
     ${terminal_env[@]+"${terminal_env[@]}"} \
     ${forward_env_flags[@]+"${forward_env_flags[@]}"} \
     ${command_env[@]+"${command_env[@]}"} \
+    ${path_prepend_flags[@]+"${path_prepend_flags[@]}"} \
     -e "$HARNESS_SESSION_ENV=$session_id" \
     -e "HARNESS_DOCKER_SESSION_PID_DIR=${HARNESS_DOCKER_SESSION_PID_DIR:-/tmp}" \
     -u "$docker_user" -w "$exec_dir" "$container_id" \
-    "$HARNESS_SESSION_WRAPPER" ${launch_flags[@]+"${launch_flags[@]}"} "$@" <&5 &
+    "${session_cmd[@]}" ${launch_flags[@]+"${launch_flags[@]}"} "$@" <&5 &
   exec_pid=$!
   exec 5<&-
   # From here on a signal ends the session from the trap; one that came earlier is handled now.
@@ -806,5 +881,6 @@ _harness_main() {
 # declares its variables.
 harness_main() {
   _snapshot_forward_env
+  _snapshot_path_prepend
   _harness_main "$@"
 }

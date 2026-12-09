@@ -40,6 +40,32 @@ at a directory other than the mounted one), `PATH`, `HOME`, `USER`, `LOGNAME`,
 `SHELL`, `IFS`, `ENV`, `BASH_ENV`, `TERM`, and the terminal identity variables
 above. See [Security](security.md) for who can read what is forwarded.
 
+A caller that must run its own program ahead of one the image provides (a
+guarded `git` shim written into the checkout, for instance) sets
+`HARNESS_DOCKER_PATH_PREPEND=<directory>` in the launcher's own environment. It
+is not a forwarded variable, and `PATH` stays refused in
+`HARNESS_DOCKER_FORWARD_ENV`. Unset or empty, nothing changes. A set value must
+be an absolute path to an existing directory that, with `..` and symlinks
+resolved, is the session's working directory (for a command run, the directory
+of `HARNESS_DOCKER_CWD`) or below it; otherwise the launcher names the value
+and the rule, and starts nothing. Only the caller's environment counts: a
+`config/.env` line is ignored, also through `harness-docker-ctrl exec`. The value
+may not contain `:`, and a container built before this variable still
+starts the session: the launcher warns on stderr and wraps the session's start
+in a small `sh -c` that puts the directory first on `PATH`, so the session's own
+processes get it, but the old image's login shells do not put it back until
+`bin/harness-docker-ctrl rebuild`, so coverage is partial until then. The launcher lists
+`path_prepend` with `HARNESS_DOCKER_PRINT_FEATURES=1`. The launcher passes the resolved path to the
+session wrapper, which puts it first on `PATH` as its last step before it starts
+the harness or the command. The variable stays exported, and the image's
+`/etc/profile.d` PATH script puts it first again (once) in the login shells
+that a harness starts, which Alpine's `/etc/profile` would otherwise reset;
+fish and zsh inherit `PATH` or read that profile, so they need nothing more.
+The path is the one the launcher was given, rebased from the resolved
+directory, so it matches the mirrored working directory the container uses. It applies to every launch mode (interactive, command
+run, resume and continue). The rest of `PATH` is untouched, so a shim can find
+the image's own program, such as the guarded `git` wrapper, by searching on.
+
 A launcher that receives TERM, INT, or HUP ends its session before it exits.
 `docker exec` forwards no signal, so the launcher sends the session's wrapper in
 the container a HUP, waits up to 5 seconds for it to exit, kills the wrapper's
@@ -192,7 +218,7 @@ Such a program can tell what its launcher does: with
 `HARNESS_DOCKER_PRINT_FEATURES=1` the launcher prints its features one per line
 (`forward_env` for the forwarding above, `stop_on_signal` for the signal
 handling, `run_command` for the command mode, `run_command_forward_env` for a command mode that honours `HARNESS_DOCKER_FORWARD_ENV`, `turn_activity` for the exec
-ID and probe above, and `session_end_report` for the session end line above; `claude-docker` also prints `claude_home_shared`, which says the
+ID and probe above, and `session_end_report` for the session end line above, `path_prepend` for `HARNESS_DOCKER_PATH_PREPEND`; `claude-docker` also prints `claude_home_shared`, which says the
 container works in the host's Claude configuration directory, mounted at the
 same path, so a session made on either side can be continued on the other;
 `codex-docker` prints `codex_home_shared`, which says the container uses the
