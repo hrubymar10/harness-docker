@@ -80,6 +80,72 @@ func checkHostConfig(hc HostConfig) string {
 	return ""
 }
 
+// parseBindAllowlist splits the comma-separated bind-source allowlist and
+// cleans each entry. An empty value yields no entries, which disables the
+// check, matching the socket proxy.
+func parseBindAllowlist(value string) []string {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	var allowed []string
+	for _, entry := range strings.Split(value, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		allowed = append(allowed, path.Clean(entry))
+	}
+	return allowed
+}
+
+// bindSourceAllowed reports whether a bind source is allowed: its cleaned
+// path equals an allowed entry or lies under one at a path boundary, so
+// /foo/barbaz does not pass for /foo/bar.
+func bindSourceAllowed(source string, allowed []string) bool {
+	clean := path.Clean(source)
+	for _, entry := range allowed {
+		// Trim the trailing slash before building the prefix so the root
+		// entry "/" becomes "/" instead of "//", matching every absolute
+		// source under it.
+		if clean == entry || strings.HasPrefix(clean, strings.TrimSuffix(entry, "/")+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// checkBindMountSources returns the first bind source outside the allowlist.
+// Only absolute-path bind mounts are checked: in Binds, an entry whose source
+// is not an absolute path is a named volume, and a Mounts entry is checked
+// only when its type is bind and its source is a host path. An empty
+// allowlist disables the check, matching the socket proxy. This mirrors the
+// socket proxy's rule so the proxy never refuses a create the socket proxy
+// would allow; the socket proxy stays authoritative.
+func checkBindMountSources(hc HostConfig, allowed []string) string {
+	if len(allowed) == 0 {
+		return ""
+	}
+	for _, bind := range hc.Binds {
+		source, _, found := strings.Cut(bind, ":")
+		// An entry without a colon is an anonymous volume, not a host bind.
+		if !found || !strings.HasPrefix(source, "/") {
+			continue
+		}
+		if !bindSourceAllowed(source, allowed) {
+			return source
+		}
+	}
+	for _, mount := range hc.Mounts {
+		if mount.Type != "bind" || !strings.HasPrefix(mount.Source, "/") {
+			continue
+		}
+		if !bindSourceAllowed(mount.Source, allowed) {
+			return mount.Source
+		}
+	}
+	return ""
+}
+
 // isDockerSocket returns true if the path looks like a Docker daemon socket.
 func isDockerSocket(path string) bool {
 	return path == "/var/run/docker.sock" ||
@@ -177,7 +243,7 @@ func isNetworkMutation(path string) bool {
 	return strings.HasSuffix(p, "/connect") || strings.HasSuffix(p, "/disconnect")
 }
 
-func newProxyHandler(target *url.URL) http.Handler {
+func newProxyHandler(target *url.URL, allowedBinds []string) http.Handler {
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -223,6 +289,12 @@ func newProxyHandler(target *url.URL) http.Handler {
 				return
 			}
 
+			// Strip Docker socket mounts first — in TCP-only setups these
+			// would be rejected by the socket-proxy allowlist anyway. Strip
+			// before the checks so a stripped socket mount is never reported
+			// as a refused bind source: it does not reach the socket proxy.
+			body, _ = stripDockerSocketMounts(body)
+
 			var req ContainerCreateRequest
 			if err := json.Unmarshal(body, &req); err != nil {
 				log.Printf("BLOCKED container create: malformed JSON: %v", err)
@@ -234,10 +306,15 @@ func newProxyHandler(target *url.URL) http.Handler {
 				http.Error(w, fmt.Sprintf("Forbidden: %s", reason), http.StatusForbidden)
 				return
 			}
-
-			// Strip Docker socket mounts — in TCP-only setups these would be
-			// rejected by the socket-proxy allowlist anyway.
-			body, _ = stripDockerSocketMounts(body)
+			// Name the bind source the socket proxy would refuse with a bare
+			// Forbidden, so the caller sees the reason. The socket proxy
+			// stays authoritative.
+			if source := checkBindMountSources(req.HostConfig, allowedBinds); source != "" {
+				reason := fmt.Sprintf("bind mount source not allowed: %s (not under ALLOWED_BIND_MOUNTS)", source)
+				log.Printf("BLOCKED container create: %s", reason)
+				http.Error(w, fmt.Sprintf("Forbidden: %s", reason), http.StatusForbidden)
+				return
+			}
 
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))
@@ -261,9 +338,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("invalid upstream URL: %v", err)
 	}
+	allowedBinds := parseBindAllowlist(os.Getenv("DOCKER_FILTER_ALLOWED_BIND_MOUNTS"))
 
-	log.Printf("docker-filter-proxy listening on %s, upstream %s", listen, upstream)
-	if err := http.ListenAndServe(listen, newProxyHandler(target)); err != nil {
+	log.Printf("docker-filter-proxy listening on %s, upstream %s, %d allowed bind sources", listen, upstream, len(allowedBinds))
+	if err := http.ListenAndServe(listen, newProxyHandler(target, allowedBinds)); err != nil {
 		log.Fatal(err)
 	}
 }

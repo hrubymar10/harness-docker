@@ -9,7 +9,11 @@ The initial defense-in-depth helpers are:
 
 - `docker-filter-proxy`, which accepts only canonical API paths and validates
   container-create requests against allowed bind sources and safe namespace,
-  capability, privilege, and device settings;
+  capability, privilege, and device settings. It receives the same
+  `ALLOWED_BIND_MOUNTS` value as the socket proxy and names a refused bind
+  source in its 403 response, which the socket proxy rejects with a bare
+  `Forbidden`; the check mirrors the socket proxy's rule, which stays
+  authoritative;
 - the in-container Docker wrapper, which narrows normal CLI use and blocks
   high-risk convenience commands while retaining common Compose, build, and
   debugging workflows. `rmi` is allowed so a session can remove images it
@@ -41,10 +45,11 @@ chain inputs.
 ## Docker access
 
 Compose places two services between the harness and the host daemon. The filter
-proxy validates canonical request paths and unsafe create options. The upstream
-socket proxy then restricts methods, routes, and direct bind sources before the
-request reaches the read-only-mounted host socket. The harness receives only the
-filtered TCP endpoint.
+proxy validates canonical request paths and unsafe create options, and runs the
+same bind-source check first, so a refusal names the offending source. The
+upstream socket proxy then restricts methods, routes, and direct bind sources
+before the request reaches the read-only-mounted host socket. The harness
+receives only the filtered TCP endpoint.
 
 Configured project roots and harness state are still visible read-write inside
 the sandbox. Git/provider credentials passed through environment variables are

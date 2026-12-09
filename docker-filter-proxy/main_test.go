@@ -76,7 +76,16 @@ func newTestHandler(t *testing.T, upstream string) http.Handler {
 	if err != nil {
 		t.Fatalf("parse upstream: %v", err)
 	}
-	return newProxyHandler(target)
+	return newProxyHandler(target, nil)
+}
+
+func newTestHandlerWithBinds(t *testing.T, upstream, allowlist string) http.Handler {
+	t.Helper()
+	target, err := url.Parse(upstream)
+	if err != nil {
+		t.Fatalf("parse upstream: %v", err)
+	}
+	return newProxyHandler(target, parseBindAllowlist(allowlist))
 }
 
 // Vuln 4 regression: malformed JSON must fail closed (no upstream forward).
@@ -253,5 +262,185 @@ func TestNonCreateEndpoint_PassesThroughUnchanged(t *testing.T) {
 	}
 	if captured.path != "/v1.41/containers/json" {
 		t.Errorf("expected upstream forward, got path=%q", captured.path)
+	}
+}
+
+// The filter proxy mirrors the socket proxy's bind-source allowlist so a
+// refused create carries the offending source instead of a bare Forbidden.
+func TestContainerCreate_BindSourceAllowlist(t *testing.T) {
+	tests := []struct {
+		name          string
+		allowlist     string
+		body          string
+		wantCode      int
+		wantUpstream  bool
+		wantForbidden string
+	}{
+		{
+			name:         "allowed exact match",
+			allowlist:    "/allowed,/other",
+			body:         `{"HostConfig":{"Binds":["/allowed:/data"]}}`,
+			wantCode:     http.StatusOK,
+			wantUpstream: true,
+		},
+		{
+			name:         "allowed nested path",
+			allowlist:    "/allowed",
+			body:         `{"HostConfig":{"Binds":["/allowed/sub/dir:/data"]}}`,
+			wantCode:     http.StatusOK,
+			wantUpstream: true,
+		},
+		{
+			name:          "prefix trap refused",
+			allowlist:     "/a/b",
+			body:          `{"HostConfig":{"Binds":["/a/bc:/data"]}}`,
+			wantCode:      http.StatusForbidden,
+			wantForbidden: "bind mount source not allowed: /a/bc (not under ALLOWED_BIND_MOUNTS)",
+		},
+		{
+			name:          "refused binds entry",
+			allowlist:     "/allowed",
+			body:          `{"HostConfig":{"Binds":["/tmp/secret:/data"]}}`,
+			wantCode:      http.StatusForbidden,
+			wantForbidden: "bind mount source not allowed: /tmp/secret (not under ALLOWED_BIND_MOUNTS)",
+		},
+		{
+			name:         "anonymous volume ignored",
+			allowlist:    "/allowed",
+			body:         `{"HostConfig":{"Binds":["/data"]}}`,
+			wantCode:     http.StatusOK,
+			wantUpstream: true,
+		},
+		{
+			name:         "root entry allows every absolute source",
+			allowlist:    "/",
+			body:         `{"HostConfig":{"Binds":["/tmp/anything:/data","/:/root-target"]}}`,
+			wantCode:     http.StatusOK,
+			wantUpstream: true,
+		},
+		{
+			name:         "root entry allows nested sources",
+			allowlist:    "/",
+			body:         `{"HostConfig":{"Mounts":[{"Type":"bind","Source":"/tmp/deep/nested","Target":"/data"}]}}`,
+			wantCode:     http.StatusOK,
+			wantUpstream: true,
+		},
+		{
+			name:          "refused mounts bind",
+			allowlist:     "/allowed",
+			body:          `{"HostConfig":{"Mounts":[{"Type":"bind","Source":"/tmp/other","Target":"/data"}]}}`,
+			wantCode:      http.StatusForbidden,
+			wantForbidden: "bind mount source not allowed: /tmp/other (not under ALLOWED_BIND_MOUNTS)",
+		},
+		{
+			name:         "allowed mounts bind",
+			allowlist:    "/allowed",
+			body:         `{"HostConfig":{"Mounts":[{"Type":"bind","Source":"/allowed/sub","Target":"/data"}]}}`,
+			wantCode:     http.StatusOK,
+			wantUpstream: true,
+		},
+		{
+			name:         "named volume ignored",
+			allowlist:    "/allowed",
+			body:         `{"HostConfig":{"Binds":["myvolume:/data"]}}`,
+			wantCode:     http.StatusOK,
+			wantUpstream: true,
+		},
+		{
+			name:         "empty allowlist disables the check",
+			allowlist:    "",
+			body:         `{"HostConfig":{"Binds":["/anything:/data"]}}`,
+			wantCode:     http.StatusOK,
+			wantUpstream: true,
+		},
+		{
+			name:         "cleaned and trailing-slash sources pass",
+			allowlist:    "/allowed/",
+			body:         `{"HostConfig":{"Binds":["/allowed/./sub:/data"]}}`,
+			wantCode:     http.StatusOK,
+			wantUpstream: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var captured capturedRequest
+			upstream := newCapturedUpstream(&captured)
+			defer upstream.Close()
+			handler := newTestHandlerWithBinds(t, upstream.URL, tc.allowlist)
+
+			req := httptest.NewRequest("POST", "/v1.41/containers/create", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d body=%q", rec.Code, tc.wantCode, rec.Body.String())
+			}
+			if tc.wantUpstream {
+				if captured.method == "" {
+					t.Fatalf("request was not forwarded upstream")
+				}
+				if string(captured.body) != tc.body {
+					t.Errorf("forwarded body changed: %s", captured.body)
+				}
+				return
+			}
+			if captured.method != "" {
+				t.Errorf("upstream should not be called for refused bind source, got %s %s", captured.method, captured.path)
+			}
+			if tc.wantForbidden != "" && !strings.Contains(rec.Body.String(), tc.wantForbidden) {
+				t.Errorf("body %q does not contain %q", rec.Body.String(), tc.wantForbidden)
+			}
+		})
+	}
+}
+
+// Stripped Docker socket mounts never reach the socket proxy, so the
+// bind-source check (which runs after stripping) must not refuse them.
+func TestContainerCreate_StrippedSocketMountNotRefused(t *testing.T) {
+	var captured capturedRequest
+	upstream := newCapturedUpstream(&captured)
+	defer upstream.Close()
+	handler := newTestHandlerWithBinds(t, upstream.URL, "/allowed")
+
+	body := `{"Image":"alpine","HostConfig":{"Binds":["/var/run/docker.sock:/var/run/docker.sock","/allowed:/data"]}}`
+	req := httptest.NewRequest("POST", "/v1.41/containers/create", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 body=%q", rec.Code, rec.Body.String())
+	}
+	if captured.method == "" {
+		t.Fatalf("request was not forwarded upstream")
+	}
+	if strings.Contains(string(captured.body), "docker.sock") {
+		t.Errorf("socket mount was not stripped from forwarded body: %s", captured.body)
+	}
+	if !strings.Contains(string(captured.body), "/allowed:/data") {
+		t.Errorf("allowed bind was lost from forwarded body: %s", captured.body)
+	}
+}
+
+// parseBindAllowlist must clean entries and drop empty ones; a whitespace-only
+// value disables the check like an unset variable.
+func TestParseBindAllowlist(t *testing.T) {
+	if got := parseBindAllowlist(""); got != nil {
+		t.Errorf("empty value = %v, want nil", got)
+	}
+	if got := parseBindAllowlist("  "); got != nil {
+		t.Errorf("whitespace value = %v, want nil", got)
+	}
+	got := parseBindAllowlist("/a/b/,/c//d, ,/e/")
+	want := []string{"/a/b", "/c/d", "/e"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
 	}
 }
