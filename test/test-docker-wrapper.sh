@@ -87,6 +87,13 @@ else
   fail "rmi was not forwarded"
 fi
 
+"$WRAPPER" rm harness-session-1
+if tail -n 1 "$LOG" | grep -Fqx 'DOCKER_BUILDKIT=unset|rm harness-session-1 '; then
+  ok "rm is forwarded"
+else
+  fail "rm was not forwarded"
+fi
+
 if "$WRAPPER" system prune -af 2> "$TMP_ROOT/blocked.err"; then
   fail "system prune was forwarded"
 elif grep -Fq 'docker system is blocked' "$TMP_ROOT/blocked.err"; then

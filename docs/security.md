@@ -18,7 +18,11 @@ The initial defense-in-depth helpers are:
   high-risk convenience commands while retaining common Compose, build, and
   debugging workflows. `rmi` is allowed so a session can remove images it
   built; it can also remove any other image on the host daemon, including a
-  sandbox's own, which the next rebuild restores. Bulk cleanup such as
+  sandbox's own, which the next rebuild restores. `rm` is allowed so a
+  session can remove containers it created; it can also remove any container
+  on the host daemon, including another agent's stack or a sandbox's own
+  containers. Removing a sandbox's own containers ends the sessions running
+  there, and the next start or rebuild recreates them. Bulk cleanup such as
   `system prune` and `image prune` stays blocked; and
 - the Git configuration and wrappers, which provide an explicit place for
   push-policy enforcement. The guarded Git command rejects tag publication and
