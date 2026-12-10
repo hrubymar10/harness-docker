@@ -76,6 +76,12 @@ the destination for new work but must not interrupt active work, while abandoned
 generations are reclaimed after their final heartbeat expires. `status` reports
 each generation's live-session count and newest heartbeat age.
 
+On either a normal or signalled session end, the launcher removes that
+session's heartbeat and starts the retired-generation reap in a detached
+process. A slow `docker compose down` therefore does not delay the launcher's
+exit. Concurrent reaps may overlap safely: a second `docker compose down` of
+the same retired project is a no-op after the first has removed it.
+
 Container selection is unambiguous by label. Compose labels the images it builds
 with the project and service labels, so a container started by hand from a
 harness image (`docker run`, not Compose) inherits them. Real Compose service

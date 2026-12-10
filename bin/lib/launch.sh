@@ -607,7 +607,7 @@ _end_signalled_session() {
     echo "Error: could not confirm that the session in the container has ended." >&2
     exit 125
   fi
-  run_session_cleanup "$container_id" "$session_id" "$generation" "$docker_user" detach
+  run_session_cleanup "$container_id" "$session_id" "$generation" "$docker_user"
   exit $((128 + $(kill -l "$received_signal")))
 }
 

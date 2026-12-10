@@ -77,14 +77,15 @@ fails on every one of three attempts, or the wrapper is still alive after the
 KILL), it exits 125 and leaves its watchdog in place, which ends the session
 later. A supervisor that sends TERM and waits for the launcher to exit therefore
 knows the harness is gone and can reuse its session, and treats 125 as "may
-still be running". The launcher exits right after the confirmed stop: the reap
-of retired generations (`docker compose down`) runs detached instead of before
-the exit, so TERM to exit takes about as long as the session needs to stop,
-well under 8 seconds even for a harness that ignores TERM. A session that is
-still starting is cancelled instead and exits before it starts the harness. The
-wrapper gives the session's processes up to 2 seconds to exit on TERM before it
-kills those that remain. A launcher that is killed outright, or whose host goes
-away, is cleaned up by its watchdog instead, within one 15-second heartbeat.
+still be running". Both normal and signalled session ends reap retired
+generations (`docker compose down`) in a detached process after session cleanup,
+so teardown cannot hold the launcher open. TERM to exit takes about as long as
+the session needs to stop, well under 8 seconds even for a harness that ignores
+TERM. A session that is still starting is cancelled instead and exits before
+it starts the harness. The wrapper gives the session's processes up to 2
+seconds to exit on TERM before it kills those that remain. A launcher that is
+killed outright, or whose host goes away, is cleaned up by its watchdog instead,
+within one 15-second heartbeat.
 
 With `HARNESS_DOCKER_RUN_COMMAND` set, the launcher starts no harness. It runs
 `sh -c "$HARNESS_DOCKER_RUN_COMMAND"` through the same in-container session

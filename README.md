@@ -42,8 +42,9 @@ container before it exits, or exits 125 when it cannot confirm the stop (see [Se
 what it supports with `HARNESS_DOCKER_PRINT_FEATURES=1`, get a session token to
 probe with `HARNESS_DOCKER_REPORT_EXEC_ID=1`, and receive a verified
 `HARNESS_DOCKER_SESSION_END=…` line on a file descriptor it names with
-`HARNESS_DOCKER_SESSION_END_FD`. Use
-`harness-docker-ctrl shell`, `exec`, `rebuild`, `gc`, or `stop` for shared
+`HARNESS_DOCKER_SESSION_END_FD`. Cleanup of retired generations runs detached
+after a session ends, so slow Compose teardown does not delay launcher exit.
+Use `harness-docker-ctrl shell`, `exec`, `rebuild`, `gc`, or `stop` for shared
 lifecycle operations. Read [Setup](docs/setup.md) before first use.
 `rebuild` reinstalls only the harness CLIs with a new upstream release and
 upgrades Alpine packages daily (`rebuild --refresh` forces it), reusing cached

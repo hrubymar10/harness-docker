@@ -243,11 +243,10 @@ start_session_watchdog() {
   ' "$parent_pid" "$container" "$pidfile" "$log_file" "$parent_start" "$watchdog_pidfile" "$user" "$_IDLE_STOP_SNIPPET" "$_SESSION_CLEANUP_LIB_DIR/generations.sh" "$heartbeat_file" "$_SESSION_HEARTBEAT_INTERVAL_SECONDS"
 }
 
-# With "detach" as the fifth argument, a launcher that was signalled returns as
-# soon as the session is gone: the reap of retired generations (a `docker compose
-# down`, which can take seconds) runs detached instead of before the exit.
+# Reaping a retired generation can run a slow `docker compose down`, so every
+# launcher leaves that work to a detached child after its session cleanup.
 run_session_cleanup() {
-  local container="$1" session_id="$2" generation="$3" user detach="${5:-}"
+  local container="$1" session_id="$2" generation="$3" user
   user=$(_container_user "${4:-}")
   _session_debug_log "run_session_cleanup session_id=$session_id"
   _do_session_cleanup "$container" "$session_id" || true
@@ -257,13 +256,7 @@ run_session_cleanup() {
   # A blue-green rebuild may have retired this session's generation. Reap
   # only after the pidfile is gone, and never let orchestration affect teardown.
   if [ -f "$_SESSION_CLEANUP_LIB_DIR/generations.sh" ]; then
-    if [ "$detach" = detach ]; then
-      _spawn_detached '. "$1" && reap_retired_generations' "$_SESSION_CLEANUP_LIB_DIR/generations.sh"
-    else
-      # shellcheck source=bin/lib/generations.sh
-      source "$_SESSION_CLEANUP_LIB_DIR/generations.sh"
-      reap_retired_generations >/dev/null 2>&1 || true
-    fi
+    _spawn_detached '. "$1" && reap_retired_generations' "$_SESSION_CLEANUP_LIB_DIR/generations.sh"
   fi
 }
 

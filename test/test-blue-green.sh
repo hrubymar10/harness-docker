@@ -61,6 +61,7 @@ case "$1" in
       fi
     done
     echo "$project" >> "$MOCK_DOWN_CALLS"
+    [[ -z "${MOCK_DOWN_DELAY:-}" ]] || sleep "$MOCK_DOWN_DELAY"
     awk -F'|' -v project="$project" '$1 != project' "$MOCK_CONTAINERS" > "$MOCK_CONTAINERS.new"
     mv "$MOCK_CONTAINERS.new" "$MOCK_CONTAINERS"
     ;;
@@ -88,6 +89,26 @@ assert_eq() {
 
 down_count() {
   wc -l < "$MOCK_DOWN_CALLS" | tr -d ' '
+}
+
+wait_for_down_count() {
+  local expected="$1" attempt
+  for ((attempt = 0; attempt < 100; attempt++)); do
+    [[ "$(down_count)" == "$expected" ]] && return 0
+    sleep 0.1
+  done
+  echo "timed out waiting for $expected down calls; got $(down_count)" >&2
+  return 1
+}
+
+wait_for_generation_gone() {
+  local project="$1" attempt
+  for ((attempt = 0; attempt < 100; attempt++)); do
+    grep -q "^$project|" "$MOCK_CONTAINERS" || return 0
+    sleep 0.1
+  done
+  echo "timed out waiting for $project to be removed" >&2
+  return 1
 }
 
 heartbeat_mtime() {
@@ -140,15 +161,23 @@ assert_eq "$(down_count)" 2
 
 # Normal cleanup removes its fresh heartbeat before reaping, so a session that
 # exits cleanly never protects an abandoned generation for the stale timeout.
+# A slow down must not delay the caller.
 printf '%s\n' 'harness-docker-gold|container-old' >> "$MOCK_CONTAINERS"
 mkdir -p "$TEST_ROOT/config/.generations/old"
 touch "$TEST_ROOT/config/.generations/old/clean.hb"
 touch "$MOCK_SESSIONS/container-old/claude-session-clean.pid"
 export HARNESS=claude
 before_clean_exit=$(down_count)
-run_session_cleanup container-old clean old test-user
+export MOCK_DOWN_DELAY=4
+python3 "$ROOT/test/run-with-timeout.py" 2 bash -c '
+  . "$1"; . "$2"; HARNESS=claude
+  run_session_cleanup container-old clean old test-user
+' sh "$ROOT/bin/lib/generations.sh" "$ROOT/bin/lib/session-cleanup.sh" </dev/null
+[[ ! -f "$MOCK_SESSIONS/container-old/claude-session-clean.pid" ]]
 [[ ! -f "$TEST_ROOT/config/.generations/old/clean.hb" ]]
-assert_eq "$(down_count)" "$((before_clean_exit + 1))"
+wait_for_down_count "$((before_clean_exit + 1))"
+wait_for_generation_gone harness-docker-gold
+unset MOCK_DOWN_DELAY
 
 # The watchdog creates a heartbeat before detaching, refreshes it on cadence
 # only while the exact parent identity lives, then removes it before reaping.

@@ -15,7 +15,11 @@ trap restore EXIT
 mkdir -p "$TMP/bin" "$TMP/work/project"; printf 'manual\n' > "$POINTER"
 cat > "$TMP/bin/docker" <<'EOF'
 #!/bin/bash
-printf '%q ' "$@" >> "$LOG"; printf '\n' >> "$LOG"
+# Detached retirement checks from earlier launches may finish after the next
+# assertion clears the log. They only discover projects with `ps -a` here.
+if [[ "$1" != ps || "$*" != *' -a '* ]]; then
+  printf '%q ' "$@" >> "$LOG"; printf '\n' >> "$LOG"
+fi
 [[ -z "${ENVLOG:-}" ]] || printf '%s\n' "${HARNESS_DOCKER_PATH_PREPEND-unset}" >> "$ENVLOG"
 case "$1" in
   info) ;;

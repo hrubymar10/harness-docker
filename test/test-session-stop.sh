@@ -22,7 +22,12 @@ ln -s "$ROOT/scripts/harness-session.sh" "$TMP/session-bin/claude-session"
 
 cat > "$TMP/bin/docker" <<'EOF'
 #!/bin/bash
-[[ -z "${DOCKER_LOG:-}" ]] || printf '%s\n' "$*" >> "$DOCKER_LOG"
+# An earlier launcher's detached retirement check may finish after a later
+# assertion clears the log. Project discovery (`ps -a`) is unrelated to the
+# session execs and validation checked below.
+if [[ -n "${DOCKER_LOG:-}" && ( "$1" != ps || "$*" != *' -a '* ) ]]; then
+  printf '%s\n' "$*" >> "$DOCKER_LOG"
+fi
 case "$1" in
   info|compose) ;;
   ps) echo cid-pinned ;;
