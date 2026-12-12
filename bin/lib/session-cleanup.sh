@@ -45,6 +45,22 @@ _session_heartbeat_file() {
   printf '%s/%s/%s.hb' "$_GENERATIONS_DIR" "$1" "$2"
 }
 
+# Creating or refreshing a heartbeat races another process pruning the same
+# per-generation directory: that directory is empty between this mkdir and
+# the touch, so a cleanup ending or reaping another session can rmdir it and
+# the touch then fails with ENOENT. A cleanup only removes an empty
+# directory, so a successful mkdir+touch pair cannot lose the file after
+# the fact; recreate the directory and retry a few times instead. Kept
+# bounded so a persistent failure still surfaces to the caller.
+_create_heartbeat_file() {
+  local file="$1"
+  local -i tries=5
+  while ((tries--)); do
+    if mkdir -p "$(dirname "$file")" && touch "$file"; then return 0; fi
+  done
+  return 1
+}
+
 _remove_session_heartbeat() {
   local generation="$1" session_id="$2" heartbeat
   heartbeat=$(_session_heartbeat_file "$generation" "$session_id")
@@ -172,8 +188,7 @@ start_session_watchdog() {
   pidfile=$(_session_pidfile "$session_id")
   watchdog_pidfile=$(_watchdog_pidfile "$HARNESS" "$session_id")
   heartbeat_file=$(_session_heartbeat_file "$generation" "$session_id")
-  mkdir -p "$(dirname "$heartbeat_file")"
-  touch "$heartbeat_file"
+  _create_heartbeat_file "$heartbeat_file"
   # The watchdog is fully detached, so resolve the path and create the log
   # dir up front; its own appends stay best-effort (stderr is /dev/null).
   log_file=$(_session_debug_log_file)
@@ -208,7 +223,11 @@ start_session_watchdog() {
     while [ -n "$parent_start" ] && [ "$(ps -o lstart= -p "$parent_pid" 2>/dev/null)" = "$parent_start" ]; do
       sleep "$heartbeat_interval"
       [ "$(ps -o lstart= -p "$parent_pid" 2>/dev/null)" = "$parent_start" ] || break
-      touch "$heartbeat_file"
+      # A concurrent cleanup can prune the generation directory between the
+      # mkdir and the touch here too; recreate it and retry (best-effort).
+      for _heartbeat_try in 1 2 3 4 5; do
+        mkdir -p "$(dirname "$heartbeat_file")" && touch "$heartbeat_file" && break
+      done
     done
     cleanup_heartbeat
     log "watchdog_parent_dead parent_pid=$parent_pid"

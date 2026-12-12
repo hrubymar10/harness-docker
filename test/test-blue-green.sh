@@ -2,6 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=test/launcher-env.sh
+source "$ROOT/test/launcher-env.sh"
 source "$ROOT/test/bounded-wait.sh"
 TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/harness-blue-green.XXXXXX")
 trap 'rm -rf "$TEST_ROOT"' EXIT
@@ -201,6 +203,41 @@ wait_bounded 15 "$watchdog_runner"
 [[ ! -f "$heartbeat" ]]
 assert_eq "$(down_count)" "$((before_clean_exit + 1))"
 assert_eq "$(tail -n 1 "$MOCK_DOWN_CALLS")" harness-docker-gold
+
+# A concurrent cleanup can prune the per-generation directory in the window
+# between the heartbeat's mkdir and its touch: the directory is empty there,
+# so the rmdir succeeds and the touch fails with ENOENT. That happens when one
+# session ends while another starts in the same generation. Simulate exactly
+# one such removal at the touch and require the heartbeat anyway.
+touch_real=$(type -P touch)
+cat > "$TEST_ROOT/mock-bin/touch" <<MOCK
+#!$BASH
+if [[ -n "\${MOCK_TOUCH_RACE:-}" && "\$*" == *"\$MOCK_TOUCH_RACE"* && ! -e "\$MOCK_TOUCH_MARKER" ]]; then
+  : > "\$MOCK_TOUCH_MARKER"
+  for touch_last_arg in "\$@"; do :; done
+  rmdir "\$(dirname "\$touch_last_arg")" 2>/dev/null || true
+  "$touch_real" "\$@" 2>/dev/null
+  exit \$?
+fi
+exec "$touch_real" "\$@"
+MOCK
+chmod +x "$TEST_ROOT/mock-bin/touch"
+hash -r   # the suite already resolved the real touch; pick the mock up now
+race_heartbeat="$TEST_ROOT/config/.generations/race/race-sess.hb"
+[[ ! -d "$(dirname "$race_heartbeat")" ]]
+export MOCK_TOUCH_RACE="$race_heartbeat" MOCK_TOUCH_MARKER="$TEST_ROOT/touch-raced"
+sleep 60 & wd_parent=$!
+start_session_watchdog container-old race-sess "$wd_parent" race test-user || {
+  echo 'start_session_watchdog failed while a cleanup pruned the generation directory' >&2
+  exit 1
+}
+[[ -f "$race_heartbeat" ]] || { echo 'the heartbeat was not created while a cleanup pruned the generation directory' >&2; exit 1; }
+[[ -f "$TEST_ROOT/touch-raced" ]] || { echo 'the simulated cleanup did not fire' >&2; exit 1; }
+kill "$wd_parent" 2>/dev/null || true
+wait_bounded 15 "$wd_parent" 2>/dev/null || true
+unset MOCK_TOUCH_RACE MOCK_TOUCH_MARKER
+rm -f "$TEST_ROOT/mock-bin/touch"
+hash -r   # back to the real touch for the rest of the suite
 
 # A generation being started is not current yet and has no session heartbeats,
 # so without protection a concurrent reap composes it down mid-start. The

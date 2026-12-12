@@ -61,7 +61,7 @@ test: ## Run host-side integration tests
 	@echo "Running tests (branch: $(GIT_BRANCH), $(GIT_SHA))..."
 	@set -e; snapshot() { \
 	  if [[ -f config/.current-generation ]]; then cksum < config/.current-generation; else printf 'missing\n'; fi; \
-	}; before="$$(snapshot)"; \
+	}; before="$$(snapshot)"; . test/launcher-env.sh; \
 	check_state() { status=$$?; after="$$(snapshot)"; if [[ "$$before" != "$$after" ]]; then \
 	  echo 'ERROR: tests changed the live generation pointer' >&2; exit 1; fi; exit "$$status"; }; \
 	trap check_state EXIT; \
@@ -73,7 +73,7 @@ test: ## Run host-side integration tests
 	(cd mcpbridge && go test ./...)
 
 test-verbose: ## Run tests with bash -x tracing
-	@shopt -s nullglob; tests=(test/test-*.sh); for test_file in "$${tests[@]}"; do /bin/bash -x "$$test_file" || { echo "FAILED: $$test_file" >&2; exit 1; }; done
+	@. test/launcher-env.sh; shopt -s nullglob; tests=(test/test-*.sh); for test_file in "$${tests[@]}"; do /bin/bash -x "$$test_file" || { echo "FAILED: $$test_file" >&2; exit 1; }; done
 
 lint: ## Run shell syntax checks and shellcheck when available
 	@set -e; files=(); while IFS= read -r -d '' file; do files+=("$$file"); done < <(find bin -type f ! -name '.*' -print0; find scripts -maxdepth 1 -type f -name '*.sh' -print0); \

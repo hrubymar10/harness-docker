@@ -252,7 +252,9 @@ MOCK_RELAY_PORT= launch >/dev/null
 [[ ! -s "$SOCAT_LOG" && ! -f "$PID_FILE" ]]
 
 # First heal: the piped launcher must still deliver EOF once the session ends.
-( launch | cat > "$TMP/pipe.out" ) & pipe_pid=$!
+# Drop the inherited EXIT trap first: a kill here (the failure path below)
+# would otherwise run the suite's restore in this subshell mid-run.
+( trap '' EXIT; launch | cat > "$TMP/pipe.out" ) & pipe_pid=$!
 wait_for '! kill -0 "$pipe_pid" 2>/dev/null' || { kill "$pipe_pid" 2>/dev/null; echo 'relay kept the launcher stdout open' >&2; exit 1; }
 grep -q '^harness-mock$' "$TMP/pipe.out"
 wait_for '[[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null'

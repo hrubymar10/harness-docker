@@ -7,6 +7,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=test/launcher-env.sh
+source "$ROOT/test/launcher-env.sh"
 TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/harness-container-selection.XXXXXX")
 trap 'rm -rf "$TEST_ROOT"' EXIT
 mkdir -p "$TEST_ROOT/config" "$TEST_ROOT/mock-bin"

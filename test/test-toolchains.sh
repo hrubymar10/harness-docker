@@ -242,9 +242,10 @@ grep -Fq 'RUSTC_WRAPPER: sccache' <<< "$out"
 grep -Fq "SCCACHE_DIR: $home/.cache/sccache" <<< "$out"
 grep -Eq 'CARGO_INCREMENTAL: "?0"?' <<< "$out"
 grep -Fq 'SCCACHE_CACHE_SIZE: 20G' <<< "$out"
-out=$(render RUST_VERSION=1.85.0 "CARGO_HOME=$TMP/cargo-fail")
+out=$(render RUST_VERSION=1.85.0 "CARGO_HOME=$TMP/cargo-fail" 2>"$TMP/cargo-fail-warn2")
 grep -Fq 'RUSTC_WRAPPER: sccache' <<< "$out"
 grep -Fq "SCCACHE_DIR: $home/.cache/sccache" <<< "$out"
+grep -Fq "Warning: could not create toolchain cache directory $TMP/cargo-fail/registry" "$TMP/cargo-fail-warn2"
 # Overrides for the directory and the size cap are respected.
 rm -rf "$TMP/sccache-custom"
 out=$(render RUST_VERSION=1.85.0 "SCCACHE_DIR=$TMP/sccache-custom" SCCACHE_CACHE_SIZE=10G)
@@ -298,7 +299,7 @@ rm -rf "$home/.cache"
 grep -Fq 'chown "$HOST_USER:$HOST_USER" "$CARGO_HOME"' "$ROOT/scripts/entrypoint.sh"
 grep -Fq 'mkdir -p "$HOST_HOME/.cache"' "$ROOT/scripts/entrypoint.sh"
 grep -Fq 'chown "$HOST_USER:$HOST_USER" "$HOST_HOME/.cache"' "$ROOT/scripts/entrypoint.sh"
-if grep -Eq 'chown.*-R.*"$HOST_HOME/\.cache"' "$ROOT/scripts/entrypoint.sh"; then echo 'entrypoint must not chown .cache recursively' >&2; exit 1; fi
+if grep -Eq 'chown.*-R.*"\$HOST_HOME/\.cache"' "$ROOT/scripts/entrypoint.sh"; then echo 'entrypoint must not chown .cache recursively' >&2; exit 1; fi
 if grep -Fq 'SCCACHE_DIR' "$ROOT/scripts/entrypoint.sh"; then echo 'entrypoint must not touch the sccache directory' >&2; exit 1; fi
 # cargo-audit, cargo-deny, cmake and sccache come only with Rust, as Alpine
 # packages.

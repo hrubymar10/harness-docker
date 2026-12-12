@@ -84,8 +84,14 @@ done
 start_builder_heartbeat() {
   local generation="$1" file parent_start
   file=$(builder_heartbeat_file "$generation") || return 1
-  mkdir -p "$_GENERATIONS_DIR/$generation" || return 1
-  touch "$file" || return 1
+  # The same mkdir+touch pair races another process pruning the empty
+  # per-generation directory (session-cleanup.sh does that for its own
+  # heartbeats); recreate and retry a few times before giving up.
+  local attempts=5
+  while ((attempts--)); do
+    mkdir -p "$_GENERATIONS_DIR/$generation" && touch "$file" && break
+  done
+  [[ -f "$file" ]] || return 1
   # A plain background child (not detached) keeps its pid in $! for the
   # caller; stdio onto /dev/null closes the inherited fds. Its lifetime is
   # governed by the parent-identity watch inside the script, so it also ends

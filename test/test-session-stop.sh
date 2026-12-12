@@ -3,6 +3,16 @@
 # before it exits. The mock `docker exec` runs the real session wrapper on this
 # machine in its own session, as Docker does, and like Docker it never forwards
 # a signal to it.
+# A caller that starts this suite with SIGINT ignored (an automation harness
+# running the suite in the background does) leaves every child with INT
+# ignored too: bash cannot trap or reset a signal that arrived ignored, so the
+# INT case below could never pass there. Re-exec through python with the
+# default disposition restored first; a no-op when INT is not ignored.
+if python3 -c 'import signal, sys; sys.exit(0 if signal.getsignal(signal.SIGINT) == signal.SIG_IGN else 1)'; then
+  exec python3 -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])' "$0" "$@"
+fi
 set -euo pipefail
 exec </dev/null
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

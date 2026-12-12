@@ -4,6 +4,8 @@
 # in another process namespace, so pgrep on the host never finds it.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=test/launcher-env.sh
+source "$ROOT/test/launcher-env.sh"
 source "$ROOT/test/bounded-wait.sh"
 TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/harness-reap.XXXXXX")
 trap 'rm -rf "$TEST_ROOT"' EXIT
@@ -44,4 +46,16 @@ kill "$holder"; wait_bounded 15 "$holder" 2>/dev/null || true
 stale reap-host
 # Without generations.sh loaded the check falls back to the process table only.
 (unset _GENERATIONS_DIR; stale reap-fresh)
+
+# The wait_bounded watchdog must never be killed, and must not run the
+# caller's EXIT trap when it ends: any child shell carries the EXIT trap it
+# inherited at fork, and a killed child runs it, so a suite's
+# `rm -rf "$TEST_ROOT"` EXIT trap would fire mid-run and delete the fixture
+# under it. The watchdog polls the child and exits on its own; assert here
+# that the caller's trap stays unrun while it does.
+touch "$TEST_ROOT/trap-marker"
+wait_bounded 15 "$$"-nonexistent-child 2>/dev/null || true
+sleep 0.2
+[[ -f "$TEST_ROOT/trap-marker" ]] || { echo 'wait_bounded ran the caller EXIT trap from its watchdog' >&2; exit 1; }
+
 echo "session reap: ok"
