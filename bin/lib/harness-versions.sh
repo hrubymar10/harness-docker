@@ -56,14 +56,20 @@ harness_image_tag() {
   printf '%s' "$1" | sed 's/[^A-Za-z0-9_.-]/-/g; s/^[.-]/v&/'
 }
 
-generation_harness_image() {
-  local generation="$1" container version tag
-  container=$(generation_agent_container_id "$generation") || return 1
+# The harness image a container runs, taken from its version label.
+container_harness_image_tag() {
+  local container="$1" version tag
   [[ -n "$container" ]] || return 1
   version=$(docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$container" 2>/dev/null) || return 1
   [[ -n "$version" ]] || return 1
   tag=$(harness_image_tag "$version")
   printf 'harness-docker:%s' "$tag"
+}
+
+generation_harness_image() {
+  local generation="$1" container
+  container=$(generation_agent_container_id "$generation") || return 1
+  container_harness_image_tag "$container"
 }
 
 _manifest_version() {

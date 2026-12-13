@@ -43,7 +43,9 @@ what it supports with `HARNESS_DOCKER_PRINT_FEATURES=1`, get a session token to
 probe with `HARNESS_DOCKER_REPORT_EXEC_ID=1`, and receive a verified
 `HARNESS_DOCKER_SESSION_END=…` line on a file descriptor it names with
 `HARNESS_DOCKER_SESSION_END_FD`. Cleanup of retired generations runs detached
-after a session ends, so slow Compose teardown does not delay launcher exit.
+after a session ends, so slow Compose teardown does not delay launcher exit;
+the reap also removes the retired generation's images unless
+`HARNESS_DOCKER_KEEP_IMAGES=yes`.
 Use `harness-docker-ctrl shell`, `exec`, `rebuild`, `gc`, or `stop` for shared
 lifecycle operations. Read [Setup](docs/setup.md) before first use.
 `rebuild` reinstalls only the harness CLIs with a new upstream release and

@@ -236,3 +236,8 @@ Put the repository's `bin/` directory on `PATH`, then run
 bootstraps missing local configuration and state directories, derives the bind
 allowlist, builds when necessary, and starts the current generation. Use
 `harness-docker-ctrl status` to inspect it.
+
+Reaping a retired generation removes its Docker images too. Set
+`HARNESS_DOCKER_KEEP_IMAGES=yes` in `config/.env` to keep them; the default
+`no` removes them. See
+[Generations and rebuilds](generations.md) for the retention rules.

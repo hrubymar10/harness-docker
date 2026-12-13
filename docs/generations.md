@@ -82,6 +82,27 @@ process. A slow `docker compose down` therefore does not delay the launcher's
 exit. Concurrent reaps may overlap safely: a second `docker compose down` of
 the same retired project is a no-op after the first has removed it.
 
+Retiring a generation also removes its images. Before the container is gone,
+the reap reads the harness image tag from the retired container's version label
+and its image ID from the container itself, looking up a stopped container too.
+It then runs `docker compose down --rmi local`. That removes the Compose-built
+filter-proxy image; newer Compose versions may also remove the harness image,
+because it inherits the project label they select by. Whatever is left is then
+removed by ID, regardless of whether the plain compose file gives the harness
+service an `image:` tag. The image is kept when its ID is the current
+generation's image or the image behind `harness-docker:latest`. Otherwise the
+reap removes the version tag when it still resolves to that ID, and removes the
+bare ID when the tag has moved on. That second case is a same-version rebuild:
+the tag moves to the new image and the old image is left untagged, so removing
+only the tag would leak it. If `down --rmi local` already removed the image,
+the reap stays quiet instead of warning about a missing image. An image that
+still carries any other tag, such as a user's, is left untouched, so removal by
+ID cannot delete that last tag. `rmi` is never forced; an in-use refusal prints
+one warning and never fails the reap or blocks later generations. Set
+`HARNESS_DOCKER_KEEP_IMAGES=yes` (default `no`) in `config/.env` to keep the
+previous behavior: a plain `docker compose down` and no image removal. Any
+other value warns and is treated as `no`.
+
 Container selection is unambiguous by label. Compose labels the images it builds
 with the project and service labels, so a container started by hand from a
 harness image (`docker run`, not Compose) inherits them. Real Compose service
