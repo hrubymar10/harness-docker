@@ -198,12 +198,15 @@ RUN if [ -n "$PI_VERSION" ]; then \
       npm install -g --ignore-scripts --prefix /opt/harness-prefix/pi @earendil-works/pi-coding-agent; \
     fi \
     && rm -rf /root/.npm \
-    # pi's shrinkwrap installs esbuild's binary for every platform; only this one runs.
+    # Older pi releases shrinkwrap esbuild for every platform; only this one
+    # runs. Newer releases no longer ship esbuild at all, so skip the prune.
     && pi_package=/opt/harness-prefix/pi/lib/node_modules/@earendil-works/pi-coding-agent \
-    && esbuild_platform=$(node -p 'process.platform + "-" + process.arch') \
-    && test -d "$pi_package/node_modules/@esbuild/$esbuild_platform" \
-    && find "$pi_package/node_modules/@esbuild" -mindepth 1 -maxdepth 1 ! -name "$esbuild_platform" -exec rm -rf {} + \
-    && (cd "$pi_package" && node -e 'require("esbuild").transformSync("let ok = true")')
+    && if [ -d "$pi_package/node_modules/@esbuild" ]; then \
+         esbuild_platform=$(node -p 'process.platform + "-" + process.arch') \
+         && test -d "$pi_package/node_modules/@esbuild/$esbuild_platform" \
+         && find "$pi_package/node_modules/@esbuild" -mindepth 1 -maxdepth 1 ! -name "$esbuild_platform" -exec rm -rf {} + \
+         && (cd "$pi_package" && node -e 'require("esbuild").transformSync("let ok = true")'); \
+       fi
 
 FROM base AS install-codex
 ARG CODEX_VERSION=""
