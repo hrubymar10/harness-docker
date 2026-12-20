@@ -121,7 +121,7 @@ therefore does not build in the sandbox, because `RUSTUP_HOME` is read-only; set
 `RUST_VERSION` to that pin and rebuild. `EXTRA_GO_PACKAGES` and
 `EXTRA_CARGO_PACKAGES` (`cargo install --locked`) add packages and are errors
 while their toolchain is off. A Rust image also carries `cargo-audit`,
-`cargo-deny`, `cmake`, and `sccache` from Alpine's prebuilt packages (none
+`cargo-deny`, `cmake`, `perl`, and `sccache` from Alpine's prebuilt packages (none
 depends on
 Alpine's own `rust` or `cargo`, so none shadows the rustup toolchain);
 `cargo-deny` needs `git`, which the base image already has. They are installed

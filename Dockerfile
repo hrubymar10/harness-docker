@@ -240,8 +240,9 @@ COPY --from=install-rust /out/ /
 # Rust comes with cargo-audit, cargo-deny, cmake and sccache from Alpine, which
 # ship prebuilt binaries and do not depend on Alpine's own rust or cargo, so
 # they never shadow the rustup toolchain. cargo-deny needs git, which base has.
+# perl is there for build scripts such as openssl-src that run perl's Configure.
 ARG RUST_VERSION=""
-RUN if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cargo-deny cmake sccache; fi
+RUN if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cargo-deny cmake perl sccache; fi
 ENV RUSTUP_HOME=/usr/local/rustup
 COPY --from=install-opencode /opt/harness-prefix/opencode/ /usr/local/
 COPY --from=install-pi /opt/harness-prefix/pi/ /usr/local/
