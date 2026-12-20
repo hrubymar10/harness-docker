@@ -155,6 +155,22 @@ unset SSH_AUTH_SOCK
 # One line per case, with the seconds elapsed, so a long run shows progress.
 case_begin() { printf '[%3ss] %s\n' "$SECONDS" "$1"; }
 
+# A signalled stop may wait out the launcher's default 5 s HUP grace
+# (HARNESS_DOCKER_STOP_GRACE), then up to 2 s for the wrapper to die after KILL,
+# and up to 1 s for the docker client to exit, before its cleanup execs. A hang
+# is still caught by the outer 15 s wait_bounded below; this limit only has to
+# fail a stop that lingers toward that bound, so it leaves load slack above the
+# launcher's own bound for sleeps and execs that a busy machine stretches.
+STOP_GRACE_SECONDS=5
+STOP_KILL_WAIT_SECONDS=2
+STOP_CLIENT_WAIT_SECONDS=1
+STOP_LOAD_SLACK_SECONDS=5
+STOP_LIMIT_SECONDS=$((STOP_GRACE_SECONDS + STOP_KILL_WAIT_SECONDS + STOP_CLIENT_WAIT_SECONDS + STOP_LOAD_SLACK_SECONDS))
+
+# A duration unique to this suite process keeps the leftover-command check from
+# matching the sleep of a concurrent run of this suite (make test runs one).
+LEFTOVER_SLEEP=$((3000000 + $$))
+
 # A zombie counts as gone: it runs nothing and only waits for its parent.
 running() { local state; state=$(ps -o stat= -p "$1" 2>/dev/null) || return 1; [[ -n "$state" && "$state" != Z* ]]; }
 wait_for() { local i; for ((i = 0; i < 100; i++)); do eval "$1" && return 0; sleep 0.1; done; echo "timed out waiting for: $1" >&2; return 1; }
@@ -251,7 +267,7 @@ for signal in TERM INT HUP; do
     [[ "$status" == $((128 + $(kill -l "$signal"))) ]] || { echo "$signal: launcher exited $status" >&2; exit 1; }
     if running "$harness" || running "$wrapper"; then echo "$signal: session outlived the launcher" >&2; exit 1; fi
     [[ -z "$(session_pidfile)" ]]
-    ((SECONDS - start <= 6)) || { echo "$signal: stopping took $((SECONDS - start)) s" >&2; exit 1; }
+    ((SECONDS - start <= STOP_LIMIT_SECONDS)) || { echo "$signal: stopping took $((SECONDS - start)) s" >&2; exit 1; }
     exec 4>&-
   done
 done
@@ -426,9 +442,9 @@ case_begin "TERM ends a command in the container and the launcher exits 143, qui
 for variant in plain ignore-term unconfirmed; do
   export HARNESS_PID_FILE="$TMP/harness-command-$variant.pid"; kill_marker="$TMP/ended-$variant"
   case "$variant" in
-    plain) command='sleep 3001' ;;
+    plain) command="sleep $LEFTOVER_SLEEP" ;;
     ignore-term) command='trap "" TERM HUP; while :; do sleep 1; done' ;;
-    unconfirmed) command='sleep 3001' ;;
+    unconfirmed) command="sleep $LEFTOVER_SLEEP" ;;
   esac
   [[ "$variant" != unconfirmed ]] || export MOCK_FAIL_STOP=1
   set -m
@@ -452,9 +468,9 @@ for variant in plain ignore-term unconfirmed; do
     [[ "$status" == 143 ]] || { echo "$variant: launcher exited $status, not 143" >&2; exit 1; }
     if running "$wrapper"; then echo "$variant: command outlived the launcher" >&2; exit 1; fi
     [[ -z "$(session_pidfile)" ]]
-    ((elapsed < 8)) || { echo "$variant: TERM to exit took $elapsed s" >&2; exit 1; }
+    ((elapsed <= STOP_LIMIT_SECONDS)) || { echo "$variant: TERM to exit took $elapsed s" >&2; exit 1; }
   fi
-  if pgrep -f 'sleep 3001' >/dev/null; then echo "$variant: a command process is left" >&2; exit 1; fi
+  if pgrep -f "sleep $LEFTOVER_SLEEP\$" >/dev/null; then echo "$variant: a command process is left" >&2; exit 1; fi
 done
 kill_leftover_watchdogs
 [[ ! -e "$HARNESS_PID_FILE" ]]
@@ -488,8 +504,8 @@ exec_token=$(sed -n 's/^HARNESS_DOCKER_EXEC_ID=//p' "$TMP/err")
   || { echo "no session end line for a natural exit: $(cat "$TMP/report3")" >&2; exit 1; }
 if grep -q 'HARNESS_DOCKER_SESSION_END' "$TMP/err"; then echo "the session end line went to stderr" >&2; exit 1; fi
 # The verified exec ran before the cleanup execs.
-verify_line=$(grep -n 'session_end_verify' "$DOCKER_LOG" | cut -d: -f1)
-cleanup_line=$(grep -n 'pidfile_missing' "$DOCKER_LOG" | head -n 1 | cut -d: -f1)
+verify_line=$(grep -n 'session_end_verify' "$DOCKER_LOG" | cut -d: -f1) || true
+cleanup_line=$(grep -n 'pidfile_missing' "$DOCKER_LOG" | sed -n '1s/:.*//p') || true
 [[ -n "$verify_line" && -n "$cleanup_line" && "$verify_line" -lt "$cleanup_line" ]] \
   || { echo "the end report exec did not run before cleanup" >&2; exit 1; }
 [[ -z "$(session_pidfile)" ]]
@@ -799,7 +815,8 @@ status=0
 # The verification exec runs as the session's user, so its cancel marker is not root's.
 : > "$DOCKER_LOG"
 (cd "$project"; printf 'x\n' | env HARNESS_DOCKER_SESSION_END_FD=3 "$ROOT/bin/claude-docker" 3>"$TMP/report3" >/dev/null 2>&1)
-grep -A1 '^exec -u tester cid-pinned sh -c $' "$DOCKER_LOG" | grep -q session_end_verify \
+verify_exec=$(grep -A1 '^exec -u tester cid-pinned sh -c $' "$DOCKER_LOG") || true
+[[ "$verify_exec" == *session_end_verify* ]] \
   || { echo "the verification exec did not run as the session user" >&2; exit 1; }
 # The bounds are accepted, and the fd is not inherited by a docker exec.
 status=0
@@ -904,8 +921,10 @@ fi
 
 case_begin "The probe tells a supervisor that this launcher stops its session on a signal"
 # The probe tells a supervisor that this launcher stops its session on a signal.
-HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version | grep -qx stop_on_signal
+features_file="$TMP/features"
+HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$features_file"
+grep -qx stop_on_signal "$features_file"
 for feature in run_command run_command_forward_env turn_activity session_end_report; do
-  HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version | grep -qx "$feature"
+  grep -qx "$feature" "$features_file" || { echo "missing feature: $feature" >&2; exit 1; }
 done
 echo "session stop tests passed"
