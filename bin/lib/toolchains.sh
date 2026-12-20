@@ -1,9 +1,11 @@
 # shellcheck shell=bash
 
-# Language toolchains that the image can include (Go, Rust). Each is switched by
-# <NAME>_TOOLCHAIN=yes|auto|no (default auto) and resolved on the host before
-# the build into a <NAME>_VERSION build argument; an empty version means the
-# toolchain is not installed and the image gets stub commands instead.
+# Language toolchains that the image can include (Go, Rust) plus the browser/E2E
+# toolchain. Go and Rust are switched by <NAME>_TOOLCHAIN=yes|auto|no (default
+# auto) and resolved on the host before the build into a <NAME>_VERSION build
+# argument; an empty version means the toolchain is not installed and the image
+# gets stub commands instead. The browser toolchain has no version and no host
+# tool to mirror, so it is switched by E2E_BROWSER_TOOLCHAIN=yes|no (default no).
 # Sourced by harness-docker-ctrl, which runs under macOS bash 3.2: no
 # associative arrays, no case modification, no letter ranges.
 
@@ -98,16 +100,37 @@ toolchain_resolve_one() {
   TOOLCHAIN_RESULT="$version"
 }
 
-# Validate and resolve both toolchains; exports GO_TOOLCHAIN, RUST_TOOLCHAIN,
-# GO_VERSION and RUST_VERSION (empty when off). Fails when an EXTRA_* package
-# list is set for a toolchain that is off.
+# Validate and resolve both toolchains and the browser toolchain; exports
+# GO_TOOLCHAIN, RUST_TOOLCHAIN, GO_VERSION and RUST_VERSION (empty when off),
+# E2E_BROWSER_TOOLCHAIN (yes or no) and BROWSER_VERSION. With the browser
+# toolchain on, toolchain_compose_yaml adds the driver variables that point
+# Node browser drivers at the system Chromium to the container environment, so
+# a project's `npm install` does not download a browser it could not run on
+# musl anyway. Fails when an EXTRA_* package list is set for a toolchain that
+# is off.
 resolve_toolchains() {
   GO_TOOLCHAIN="${GO_TOOLCHAIN:-auto}"
   RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-auto}"
+  E2E_BROWSER_TOOLCHAIN="${E2E_BROWSER_TOOLCHAIN:-no}"
   toolchain_resolve_one Go "$GO_TOOLCHAIN" "${GO_VERSION:-}" "$(toolchain_host_go)" toolchain_latest_go GO
   GO_VERSION="$TOOLCHAIN_RESULT"; GO_NOTE="$TOOLCHAIN_NOTE"
   toolchain_resolve_one Rust "$RUST_TOOLCHAIN" "${RUST_VERSION:-}" "$(toolchain_host_rust)" toolchain_latest_rust RUST
   RUST_VERSION="$TOOLCHAIN_RESULT"; RUST_NOTE="$TOOLCHAIN_NOTE"
+  # The browser toolchain has no host version to resolve and no pin, so its
+  # mode is only validated. Like the other toolchains, an invalid value stops
+  # the build but only draws a note outside one. toolchain_compose_yaml adds
+  # the driver variables that point Node at the system Chromium to the
+  # container environment with the toolchain on; the image never carries them
+  # set-but-empty, which would shadow a project's .puppeteerrc.
+  BROWSER_VERSION=""
+  case "$E2E_BROWSER_TOOLCHAIN" in
+    yes)
+      BROWSER_VERSION=chromium ;;
+    no) ;;
+    *)
+      if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then die "E2E_BROWSER_TOOLCHAIN must be yes or no (got '$E2E_BROWSER_TOOLCHAIN')"; fi
+      BROWSER_NOTE="invalid mode" ;;
+  esac
   if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then
     [[ -n "$GO_VERSION" || -z "${EXTRA_GO_PACKAGES:-}" ]] \
       || die 'EXTRA_GO_PACKAGES is set but the Go toolchain is not installed; set GO_TOOLCHAIN=yes (or have Go on the host with auto), or unset EXTRA_GO_PACKAGES'
@@ -115,28 +138,43 @@ resolve_toolchains() {
       || die 'EXTRA_CARGO_PACKAGES is set but the Rust toolchain is not installed; set RUST_TOOLCHAIN=yes (or have Rust on the host with auto), or unset EXTRA_CARGO_PACKAGES'
   fi
   export GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION
+  export E2E_BROWSER_TOOLCHAIN BROWSER_VERSION
 }
 
 toolchain_status_line() {
   local label="$1" mode="$2" version="$3" note="${4:-}"
-  printf '%-5s mode=%-4s version=%s\n' "$label" "$mode" "${version:-${note:-not installed}}"
+  printf '%-7s mode=%-4s version=%s\n' "$label" "$mode" "${version:-${note:-not installed}}"
 }
 
 print_toolchain_summary() {
   echo 'Toolchains (configured):'
   toolchain_status_line Go "$GO_TOOLCHAIN" "$GO_VERSION" "${GO_NOTE:-}" | sed 's/^/  /'
   toolchain_status_line Rust "$RUST_TOOLCHAIN" "$RUST_VERSION" "${RUST_NOTE:-}" | sed 's/^/  /'
+  toolchain_status_line Browser "$E2E_BROWSER_TOOLCHAIN" "${BROWSER_VERSION:-}" "${BROWSER_NOTE:-}" | sed 's/^/  /'
 }
 
-# Compose override for the toolchain caches. Resolved toolchains create and
-# mount their host caches; an uncreatable directory is skipped with a warning.
-# This also runs during status/configuration, where creating empty cache dirs
-# is harmless and keeps the rendered mount allowlist consistent with builds.
+# Compose override for the toolchain caches and the browser driver variables.
+# Resolved toolchains create and mount their host caches; an uncreatable
+# directory is skipped with a warning. With the browser toolchain on, the
+# driver variables that point Node at the system Chromium are added to the
+# container environment here rather than in the image, so the image carries
+# none of them (not even set-but-empty) when the toolchain is off. This also
+# runs during status/configuration, where creating empty cache dirs is
+# harmless and keeps the rendered mount allowlist consistent with builds.
 # Prints YAML on stdout, nothing when there is nothing to add.
 # The cargo registry/git, Go package and sccache caches are mounted read-write
 # from the host (see docs/security.md, Known limitations).
 toolchain_compose_yaml() {
   local volumes="" env="" cargo_home dir quote sccache_dir sccache_size sccache_ok mirror_cargo
+  # The browser driver variables come from here rather than the image so the
+  # image never carries them set-but-empty with the toolchain off: an empty
+  # PUPPETEER_EXECUTABLE_PATH would still override a project's .puppeteerrc.
+  if [[ "${E2E_BROWSER_TOOLCHAIN:-no}" == yes ]]; then
+    env=$'\n    environment:'
+    env+=$'\n      PUPPETEER_SKIP_DOWNLOAD: \'true\''
+    env+=$'\n      PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium-browser'
+    env+=$'\n      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: \'1\''
+  fi
   if [[ -n "${GO_VERSION:-}" && -n "${GOPATH:-}" ]]; then
     if mkdir -p "$GOPATH/pkg" 2>/dev/null; then
       volumes+=$'\n      - '"$GOPATH/pkg:$HOST_HOME/go/pkg"
@@ -184,7 +222,7 @@ toolchain_compose_yaml() {
       mirror_cargo=true
     fi
     if [[ "$sccache_ok" == true || "$mirror_cargo" == true ]]; then
-      env=$'\n    environment:'
+      [[ -n "$env" ]] || env=$'\n    environment:'
       # The sccache settings apply whenever Rust is on, whether or not the
       # cargo caches could be mirrored: the wrapper is what makes builds share
       # results.

@@ -39,7 +39,8 @@ resolve() { # <host go: y|n> <host rust: y|n> VAR=value... -> "GO|RUST|GOMODE|RU
   [[ "$2" != y ]] || hostpath="$TMP/hostrust:$hostpath"
   shift 2
   (
-    unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES
+    unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES \
+      E2E_BROWSER_TOOLCHAIN BROWSER_VERSION
     export PATH="$hostpath" TOOLCHAIN_BUILD=true
     for kv in "$@"; do export "${kv?}"; done
     die() { echo "Error: $*" >&3; exit 1; }  # fd 3 keeps errors while notes are dropped
@@ -47,6 +48,21 @@ resolve() { # <host go: y|n> <host rust: y|n> VAR=value... -> "GO|RUST|GOMODE|RU
     source "$ROOT/bin/lib/toolchains.sh"
     resolve_toolchains 2>/dev/null
     printf '%s|%s|%s|%s' "$GO_VERSION" "$RUST_VERSION" "$GO_TOOLCHAIN" "$RUST_TOOLCHAIN"
+  ) 3>&2
+}
+
+# Browser resolution in the same subshell shape: MODE|BROWSER_VERSION.
+resolve_browser() { # VAR=value... -> "E2E_BROWSER_TOOLCHAIN|BROWSER_VERSION"
+  (
+    unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES \
+      E2E_BROWSER_TOOLCHAIN BROWSER_VERSION
+    export PATH="$TMP/bin:$TMP/tools" TOOLCHAIN_BUILD=true
+    for kv in "$@"; do export "${kv?}"; done
+    die() { echo "Error: $*" >&3; exit 1; }
+    # shellcheck source=bin/lib/toolchains.sh
+    source "$ROOT/bin/lib/toolchains.sh"
+    resolve_toolchains 2>/dev/null
+    printf '%s|%s' "$E2E_BROWSER_TOOLCHAIN" "$BROWSER_VERSION"
   ) 3>&2
 }
 
@@ -104,9 +120,10 @@ assert_eq "$(resolve y n 'MOCK_GO_OUT=go version devel go1.26-abc linux/amd64')"
 assert_eq "$(resolve n n TOOLCHAIN_BUILD=false RUST_TOOLCHAIN=yes MOCK_OFFLINE=1)" '||auto|yes' 'non-build yes, no host'
 assert_eq "$(resolve n n TOOLCHAIN_BUILD=false GO_TOOLCHAIN=maybe EXTRA_GO_PACKAGES=a)" '||maybe|auto' 'non-build bad mode is not fatal'
 assert_eq "$(resolve y y TOOLCHAIN_BUILD=false)" 'go1.24.3|1.83.0|auto|auto' 'non-build host versions'
-out=$( (export TOOLCHAIN_BUILD=false RUST_TOOLCHAIN=yes PATH="$TMP/bin:$TMP/tools"; die() { exit 1; }; source "$ROOT/bin/lib/toolchains.sh"; unset GO_TOOLCHAIN GO_VERSION RUST_VERSION; resolve_toolchains; print_toolchain_summary) )
-grep -Fq 'Rust  mode=yes  version=unresolved' <<< "$out"
-grep -Fq 'Go    mode=auto version=not installed' <<< "$out"
+out=$( (export TOOLCHAIN_BUILD=false RUST_TOOLCHAIN=yes PATH="$TMP/bin:$TMP/tools"; die() { exit 1; }; source "$ROOT/bin/lib/toolchains.sh"; unset GO_TOOLCHAIN GO_VERSION RUST_VERSION E2E_BROWSER_TOOLCHAIN; resolve_toolchains; print_toolchain_summary) )
+grep -Fq 'Rust    mode=yes  version=unresolved' <<< "$out"
+grep -Fq 'Go      mode=auto version=not installed' <<< "$out"
+grep -Fq 'Browser mode=no   version=not installed' <<< "$out"
 grep -Fq 'Toolchains (configured):' <<< "$out"
 
 # A failed latest lookup: Go keeps its fallback, Rust has none.
@@ -138,14 +155,26 @@ if out=$(resolve y y RUST_TOOLCHAIN=no EXTRA_CARGO_PACKAGES=ripgrep 2>&1); then 
 grep -Fq 'EXTRA_CARGO_PACKAGES is set but the Rust toolchain is not installed' <<< "$out"
 assert_eq "$(resolve n n GO_TOOLCHAIN=yes EXTRA_GO_PACKAGES=a RUST_TOOLCHAIN=yes EXTRA_CARGO_PACKAGES=b)" 'go1.30.2|1.99.4|yes|yes' 'extras allowed when on'
 
+# The browser toolchain: no auto, no host lookup and no pin. The driver
+# environment for Puppeteer and Playwright comes from the compose override,
+# checked below, never from the image.
+assert_eq "$(resolve_browser)" 'no|' 'browser default is no'
+assert_eq "$(resolve_browser E2E_BROWSER_TOOLCHAIN=no)" 'no|' 'browser no installs nothing'
+assert_eq "$(resolve_browser E2E_BROWSER_TOOLCHAIN=yes)" 'yes|chromium' 'browser yes resolves chromium'
+assert_eq "$(resolve_browser E2E_BROWSER_TOOLCHAIN=yes GO_TOOLCHAIN=no RUST_TOOLCHAIN=no MOCK_OFFLINE=1)" 'yes|chromium' 'browser yes needs no network'
+if out=$(resolve_browser E2E_BROWSER_TOOLCHAIN=maybe 2>&1); then echo 'browser maybe unexpectedly succeeded' >&2; exit 1; fi
+grep -Fq "E2E_BROWSER_TOOLCHAIN must be yes or no (got 'maybe')" <<< "$out"
+assert_eq "$(resolve_browser E2E_BROWSER_TOOLCHAIN=maybe TOOLCHAIN_BUILD=false)" 'maybe|' 'non-build bad browser mode is not fatal'
+out=$( (export TOOLCHAIN_BUILD=false E2E_BROWSER_TOOLCHAIN=yes PATH="$TMP/bin:$TMP/tools"; die() { exit 1; }; source "$ROOT/bin/lib/toolchains.sh"; unset GO_TOOLCHAIN GO_VERSION RUST_VERSION; resolve_toolchains; print_toolchain_summary) )
+grep -Fq 'Browser mode=yes  version=chromium' <<< "$out"
 # Stubs: one line on stderr, exit 1, named for the right setting.
 mkdir -p "$TMP/stubs"
-for cmd in go gofmt gopls cargo rustc rustup rustfmt cargo-clippy clippy-driver rust-analyzer; do
+for cmd in go gofmt gopls cargo rustc rustup rustfmt cargo-clippy clippy-driver rust-analyzer chromium chromium-browser; do
   ln -s "$ROOT/scripts/toolchain-stub.sh" "$TMP/stubs/$cmd"
   rc=0; err=$("$TMP/stubs/$cmd" --version 2>&1 >/dev/null) || rc=$?
   assert_eq "$rc" 1 "$cmd exit"
   assert_eq "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" 1 "$cmd lines"
-  case "$cmd" in go*) tc=go; var=GO_TOOLCHAIN ;; *) tc=rust; var=RUST_TOOLCHAIN ;; esac
+  case "$cmd" in go*) tc=go; var=GO_TOOLCHAIN ;; chromium*) tc=browser; var=E2E_BROWSER_TOOLCHAIN ;; *) tc=rust; var=RUST_TOOLCHAIN ;; esac
   assert_eq "$err" "$tc toolchain is not installed in harness-docker; set $var=yes in config/.env and run harness-docker-ctrl rebuild" "$cmd message"
 done
 
@@ -165,7 +194,8 @@ home="$TMP/home"; mkdir -p "$home"/{.claude,.codex,.pi/agent,.vibe,.config/openc
 render() { # VAR=value... -> compose config of the base file plus the toolchain override
   (
     export HOST_HOME="$home" HOME="$home"
-    unset GOPATH CARGO_HOME SCCACHE SCCACHE_DIR SCCACHE_CACHE_SIZE GO_VERSION RUST_VERSION
+    unset GOPATH CARGO_HOME SCCACHE SCCACHE_DIR SCCACHE_CACHE_SIZE GO_VERSION RUST_VERSION \
+      E2E_BROWSER_TOOLCHAIN PUPPETEER_SKIP_DOWNLOAD PUPPETEER_EXECUTABLE_PATH PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD
     for kv in "$@"; do export "${kv?}"; done
     # shellcheck source=bin/lib/toolchains.sh
     source "$ROOT/bin/lib/toolchains.sh"
@@ -182,8 +212,26 @@ render() { # VAR=value... -> compose config of the base file plus the toolchain 
 out=$(render)
 if grep -Fq "go/pkg" <<< "$out"; then echo 'go cache mounted while Go is off' >&2; exit 1; fi
 if grep -Fq 'CARGO_HOME' <<< "$out"; then echo 'CARGO_HOME set while Rust is off' >&2; exit 1; fi
+for var in PUPPETEER_SKIP_DOWNLOAD PUPPETEER_EXECUTABLE_PATH PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD; do
+  if grep -Eq "^      $var:" <<< "$out"; then echo "$var set while the browser toolchain is off" >&2; exit 1; fi
+done
 [[ ! -e "$home/go" && ! -e "$home/.cargo" ]]
 grep -Eq '^        GO_VERSION: ""$|^        GO_VERSION: ' <<< "$out"
+
+# Browser on: the driver environment reaches the container through the compose
+# override, and the image itself (docker-compose.yml build args, Dockerfile
+# ARG/ENV) carries no driver variable at all.
+out=$(render E2E_BROWSER_TOOLCHAIN=yes)
+for var in 'PUPPETEER_SKIP_DOWNLOAD: "true"' 'PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium-browser' 'PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"'; do
+  grep -Fq "$var" <<< "$out" || { echo "browser driver env missing: $var" >&2; exit 1; }
+done
+# The driver vars still combine with the Rust environment in one override.
+out=$(render E2E_BROWSER_TOOLCHAIN=yes RUST_VERSION=1.85.0)
+grep -Fq 'RUSTC_WRAPPER: sccache' <<< "$out"
+grep -Fq 'PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium-browser' <<< "$out"
+grep -Fq 'ARG PUPPETEER' "$ROOT/Dockerfile" && { echo 'driver variable must not be an image ARG' >&2; exit 1; }
+grep -Fq 'ENV PUPPETEER' "$ROOT/Dockerfile" && { echo 'driver variable must not be an image ENV' >&2; exit 1; }
+if grep -Eq 'PUPPETEER|PLAYWRIGHT' "$ROOT/docker-compose.yml"; then echo 'driver variable must not be a compose build arg or environment entry' >&2; exit 1; fi
 
 out=$(render GO_VERSION=go1.26.0 "GOPATH=$home/go")
 grep -Fq "source: $home/go/pkg" <<< "$out"
@@ -305,9 +353,18 @@ if grep -Fq 'SCCACHE_DIR' "$ROOT/scripts/entrypoint.sh"; then echo 'entrypoint m
 # Alpine packages. perl is needed by build scripts such as openssl-src.
 grep -Fq 'if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cargo-deny cmake perl sccache; fi' "$ROOT/Dockerfile"
 if grep -E 'cargo install[^#]*(cargo-audit|cargo-deny)' "$ROOT/Dockerfile" >/dev/null; then echo 'cargo-audit/deny must not be cargo-installed' >&2; exit 1; fi
+# The browser packages come only with the browser toolchain on, as Alpine
+# packages, and no global npm driver package is shipped.
+grep -Fq 'if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then apk add --no-cache chromium chromium-swiftshader font-freefont font-noto ffmpeg; fi' "$ROOT/Dockerfile"
+if grep -E 'npm install[^#]*(puppeteer|playwright)' "$ROOT/Dockerfile" >/dev/null; then echo 'no global puppeteer/playwright in the image' >&2; exit 1; fi
+# The stub stage writes the stubs only when the toolchain is off; a Chromium
+# that EXTRA_PACKAGES brought into `base` is present in this stage too, so the
+# stub installer leaves it alone.
+grep -Fq 'install-toolchain-stubs.sh /out chromium chromium-browser' "$ROOT/Dockerfile"
 # The image keeps the host-mirrored bin directories ahead of the toolchains.
 awk '/^ENV PATH="\/usr\/local\/go\/bin/ {g=NR} /^ENV PATH="\$\{HOST_HOME\}\/.local\/bin/ {l=NR} END {exit !(g && l && l > g)}' "$ROOT/Dockerfile"
 
 # Both off: nothing extra at all.
-assert_eq "$( (export HOST_HOME="$home" HOME="$home"; unset GO_VERSION RUST_VERSION GOPATH; source "$ROOT/bin/lib/toolchains.sh"; toolchain_compose_yaml) )" '' 'both off emits nothing'
+assert_eq "$( (export HOST_HOME="$home" HOME="$home"; unset GO_VERSION RUST_VERSION GOPATH E2E_BROWSER_TOOLCHAIN; source "$ROOT/bin/lib/toolchains.sh"; toolchain_compose_yaml) )" '' 'both off emits nothing'
+assert_eq "$( (export HOST_HOME="$home" HOME="$home" E2E_BROWSER_TOOLCHAIN=yes; unset GO_VERSION RUST_VERSION GOPATH; source "$ROOT/bin/lib/toolchains.sh"; toolchain_compose_yaml) )" "$(printf 'services:\n  harness:\n    environment:\n      PUPPETEER_SKIP_DOWNLOAD: \x27true\x27\n      PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium-browser\n      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: \x271\x27')" 'browser-only override is exactly the driver environment'
 echo 'toolchains: ok'

@@ -58,8 +58,12 @@ The Go and Rust toolchains are optional and switched by `GO_TOOLCHAIN` and
 toolchain only when the host has it; Rust also brings `cargo-audit`,
 `cargo-deny`, `cmake`, `perl`, and a shared `sccache` compile cache). A toolchain that
 is off leaves stub
-commands that explain how to enable it. See
-[Language toolchains](docs/setup.md#language-toolchains).
+commands that explain how to enable it. The optional browser/E2E toolchain is
+switched by `E2E_BROWSER_TOOLCHAIN` (`yes` or `no`; default `no`) and installs
+headless Chromium, fonts, and the ffmpeg CLI, with the Puppeteer/Playwright
+environment variables added to the container only while it is on. See
+[Language toolchains](docs/setup.md#language-toolchains) and
+[Browser / E2E toolchain](docs/setup.md#browser--e2e-toolchain).
 
 ## Documentation
 

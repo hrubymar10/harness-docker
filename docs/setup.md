@@ -59,9 +59,10 @@ container-wide XDG environment; only customized XDG variables are forwarded.
 
 The Alpine-based image installs Docker tooling, Git, GitHub and GitLab CLIs,
 AWS CLI, Node.js tooling, Python tooling, debuggers, language servers, the
-optional Go and Rust toolchains (see [Language toolchains](#language-toolchains)),
-and the five supported harnesses. Build arguments include `GO_VERSION`,
-`RUST_VERSION`, `CC_VERSION`, `CODEX_VERSION`, `PI_VERSION`, `VIBE_VERSION`,
+optional Go and Rust toolchains (see
+[Language toolchains](#language-toolchains)), the optional browser/E2E toolchain
+(see [Browser / E2E toolchain](#browser--e2e-toolchain)), and the five supported
+harnesses. Build arguments include `GO_VERSION`, `RUST_VERSION`, `CC_VERSION`, `CODEX_VERSION`, `PI_VERSION`, `VIBE_VERSION`,
 `OPENCODE_VERSION`, and extra Alpine, npm, Go, Cargo, and Python package lists. Pinning
 a harness version makes builds reproducible; empty harness-version values select
 the upstream current release, except that Vibe selects the newest release
@@ -177,6 +178,90 @@ The host and the container share `registry/` and `git/`, but each keeps its own
 at once can race. Do not fetch the same crates on the host and in the sandbox at
 the same time. The bind-mount allowlist is derived from the
 rendered Compose file, so these mounts need no extra configuration.
+
+### Browser / E2E toolchain
+
+The browser/E2E toolchain installs headless Chromium for browser tests driven by
+Node libraries such as Puppeteer or Playwright. It is switched in `config/.env`:
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `E2E_BROWSER_TOOLCHAIN` | `yes`, `no` | `no` |
+
+Any other value stops the controller with an error. There is no `auto`: unlike
+Go and Rust there is no host browser to mirror, and `auto` would silently add
+roughly 870 MiB to every image. With `yes` the image carries these Alpine
+packages (versions are whatever the rebuilt `alpine:3.24` repos hold):
+
+- `chromium` and `chromium-swiftshader` — the browser and its software GL, so
+  headless rendering and screenshots work without a GPU;
+- `font-freefont` and `font-noto` — fonts, so rendered text is not tofu; and
+- `ffmpeg` — the CLI for media checks. Chromium already pulls the `libav`
+  libraries it needs as dependencies; the CLI itself adds little.
+
+The toolchain lands where the system package manager puts it:
+`/usr/bin/chromium`, also linked as `/usr/bin/chromium-browser`. Puppeteer and
+Playwright find it through environment variables the controller adds to the
+container's compose environment only when the toolchain is on — the image
+itself sets none of them, not even empty ones, so a toolchain that is off
+cannot shadow a project's own configuration:
+
+```
+PUPPETEER_SKIP_DOWNLOAD=true
+PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
+PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+```
+
+With these set, a project's own `npm install` does not download a browser —
+which is just as well, because the browsers Puppeteer and Playwright download
+are glibc-linked and do not run on this musl system; the Alpine Chromium is the
+only working browser here. The full `puppeteer` package then needs no further
+configuration to find the browser:
+
+```js
+const puppeteer = require('puppeteer');
+const browser = await puppeteer.launch({
+  args: ['--no-sandbox', '--disable-dev-shm-usage'],
+});
+```
+
+`puppeteer-core` reads no environment variables and must be
+handed `executablePath: process.env.PUPPETEER_EXECUTABLE_PATH` like Playwright.
+Playwright has no executable-path variable either, so its launch names the
+browser explicitly:
+
+```js
+const { chromium } = require('playwright-core');
+const browser = await chromium.launch({
+  executablePath: '/usr/bin/chromium-browser',
+  args: ['--no-sandbox', '--disable-dev-shm-usage'],
+});
+```
+
+Two launch flags are required defaults in this sandbox (see
+[docs/security.md](security.md) for the tradeoffs):
+
+- `--no-sandbox`: Docker's default seccomp profile blocks the unprivileged
+  namespace calls Chromium's own sandbox needs, and the SUID helper cannot work
+  in a container. The container itself remains the boundary.
+- `--disable-dev-shm-usage`: Chromium shares memory through `/dev/shm`, whose
+  Docker default is a small tmpfs; this flag moves those temporary files to
+  `/tmp` instead of raising the limit. Compose sets no `shm_size`.
+
+The image ships no global Puppeteer or Playwright package: projects bring their
+own npm dependencies. A global package through `EXTRA_NPM_PACKAGES` should be
+one of the `puppeteer-core`/`playwright-core` variants, not the full packages:
+the full ones download a browser during the image build, which installs into
+the `base` stage where the skip-download variables above do not exist yet, and
+they fetch glibc builds that could not run here anyway. Selenium's
+`chromedriver` is not installed either.
+
+When the toolchain is off the image carries stub commands for `chromium` and
+`chromium-browser` that print
+`browser toolchain is not installed in harness-docker; set E2E_BROWSER_TOOLCHAIN=yes in config/.env and run harness-docker-ctrl rebuild`
+and exit 1. As with the language toolchains, a stub is skipped for a command
+`EXTRA_PACKAGES` already provides, so a Chromium installed that way is left
+alone when the switch is off.
 
 ## Compose configuration
 

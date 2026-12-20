@@ -83,10 +83,20 @@ user's temporary files to sandbox processes.
   including compromised ones, that other builds then reuse.
 - TLS trust comes from the image's OS store, which every rebuild upgrades.
   Programs that ship their own root store, such as Node's bundled store, the
-  harness CLIs built on embedded runtimes, and browsers installed through
-  `EXTRA_PACKAGES` such as Chromium, only stop trusting a distrusted CA once
+  harness CLIs built on embedded runtimes, and the browser toolchain's
+  Chromium, only stop trusting a distrusted CA once
   their own release does; a rebuild picks up such a release when Alpine or the
   harness publishes it.
+- With the browser toolchain on, Chromium in the sandbox must run with
+  `--no-sandbox`: Docker's default seccomp profile blocks the unprivileged
+  namespace calls Chromium's internal sandbox needs, and its SUID helper cannot
+  work in a container. This removes only Chromium's second, in-process
+  isolation layer between the pages it renders; the sandbox container itself
+  remains the boundary, exactly as for every other process a session runs.
+  Chromium also shares memory through `/dev/shm`, whose Docker default is a
+  small tmpfs; the documented `--disable-dev-shm-usage` default moves those
+  temporary files to `/tmp` instead of raising the limit with a compose
+  `shm_size`.
 - Variables forwarded with `HARNESS_DOCKER_FORWARD_ENV` are kept out of argument
   lists, but they are in the environment of that one session's processes, which
   every process of the same user in the sandbox can read, and in the

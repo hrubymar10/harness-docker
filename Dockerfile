@@ -143,6 +143,19 @@ RUN set -e; \
       /tmp/install-toolchain-stubs.sh /out cargo rustc rustup rustfmt cargo-clippy clippy-driver rust-analyzer; \
     fi
 
+# The browser/E2E toolchain is only stubbed here: its Alpine packages are
+# installed in the final stage, where a package set cannot be moved into /out.
+# Like the stubs above, an EXTRA_PACKAGES Chromium is left alone, and switching
+# the toolchain or its packages does not invalidate the harness installs.
+FROM base AS install-browser
+ARG E2E_BROWSER_TOOLCHAIN=""
+COPY scripts/toolchain-stub.sh scripts/install-toolchain-stubs.sh /tmp/
+RUN set -e; \
+    mkdir -p /out/usr/local/bin /out/usr/local/lib/harness-docker; \
+    if [ "$E2E_BROWSER_TOOLCHAIN" != yes ]; then \
+      /tmp/install-toolchain-stubs.sh /out chromium chromium-browser; \
+    fi
+
 # ── Harness installs ─────────────────────────────────────────────
 # Each harness installs in its own stage, keyed by its own <NAME>_REFRESH arg.
 # The launcher sets that arg to the harness's latest upstream version (or, when
@@ -238,6 +251,7 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
 FROM base
 COPY --from=install-go /out/ /
 COPY --from=install-rust /out/ /
+COPY --from=install-browser /out/ /
 # Rust comes with cargo-audit, cargo-deny, cmake and sccache from Alpine, which
 # ship prebuilt binaries and do not depend on Alpine's own rust or cargo, so
 # they never shadow the rustup toolchain. cargo-deny needs git, which base has.
@@ -245,6 +259,18 @@ COPY --from=install-rust /out/ /
 ARG RUST_VERSION=""
 RUN if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cargo-deny cmake perl sccache; fi
 ENV RUSTUP_HOME=/usr/local/rustup
+# The browser/E2E toolchain comes as Alpine packages: headless Chromium with
+# software GL (swiftshader), fonts so rendered text is not tofu, and the ffmpeg
+# CLI for media checks; chromium already pulls the libav libraries. The driver
+# environment variables are added to the container by the controller's compose
+# override, only when the toolchain is on: an always-set but empty
+# PUPPETEER_EXECUTABLE_PATH would override a project's own .puppeteerrc, so
+# with the toolchain off the image sets none of them. Playwright selects the
+# system Chromium through `executablePath` because it has no executable-path
+# variable of its own (see docs/setup.md).
+ARG E2E_BROWSER_TOOLCHAIN=""
+ENV E2E_BROWSER_TOOLCHAIN="${E2E_BROWSER_TOOLCHAIN}"
+RUN if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then apk add --no-cache chromium chromium-swiftshader font-freefont font-noto ffmpeg; fi
 COPY --from=install-opencode /opt/harness-prefix/opencode/ /usr/local/
 COPY --from=install-pi /opt/harness-prefix/pi/ /usr/local/
 COPY --from=install-codex /opt/harness-prefix/codex/ /usr/local/
