@@ -199,6 +199,10 @@ packages (versions are whatever the rebuilt `alpine:3.24` repos hold):
 - `ffmpeg` — the CLI for media checks. Chromium already pulls the `libav`
   libraries it needs as dependencies; the CLI itself adds little.
 
+With the switch on, the image also installs `puppeteer-core` as a global npm
+package, so a script can `require('puppeteer-core')` without the project
+listing it as a dependency.
+
 The toolchain lands where the system package manager puts it:
 `/usr/bin/chromium`, also linked as `/usr/bin/chromium-browser`. Puppeteer and
 Playwright find it through environment variables the controller adds to the
@@ -227,6 +231,17 @@ const browser = await puppeteer.launch({
 
 `puppeteer-core` reads no environment variables and must be
 handed `executablePath: process.env.PUPPETEER_EXECUTABLE_PATH` like Playwright.
+The image ships `puppeteer-core` as a global package when the toolchain is on,
+so quick scripts can `require('puppeteer-core')` without a package.json:
+
+```js
+const puppeteer = require('puppeteer-core');
+const browser = await puppeteer.launch({
+  executablePath: process.env.PUPPETEER_EXECUTABLE_PATH,
+  args: ['--no-sandbox', '--disable-dev-shm-usage'],
+});
+```
+
 Playwright has no executable-path variable either, so its launch names the
 browser explicitly:
 
@@ -248,12 +263,13 @@ Two launch flags are required defaults in this sandbox (see
   Docker default is a small tmpfs; this flag moves those temporary files to
   `/tmp` instead of raising the limit. Compose sets no `shm_size`.
 
-The image ships no global Puppeteer or Playwright package: projects bring their
-own npm dependencies. A global package through `EXTRA_NPM_PACKAGES` should be
-one of the `puppeteer-core`/`playwright-core` variants, not the full packages:
-the full ones download a browser during the image build, which installs into
-the `base` stage where the skip-download variables above do not exist yet, and
-they fetch glibc builds that could not run here anyway. Selenium's
+The toolchain ships the global `puppeteer-core` itself, so `EXTRA_NPM_PACKAGES`
+no longer needs to name it. Other than that, projects bring their own npm
+dependencies, and a further global package through `EXTRA_NPM_PACKAGES` should
+be one of the `puppeteer-core`/`playwright-core` variants, not the full
+packages: the full ones download a browser during the image build, which
+installs into the `base` stage where the skip-download variables above do not
+exist yet, and they fetch glibc builds that could not run here anyway. Selenium's
 `chromedriver` is not installed either.
 
 When the toolchain is off the image carries stub commands for `chromium` and

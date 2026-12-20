@@ -143,17 +143,31 @@ RUN set -e; \
       /tmp/install-toolchain-stubs.sh /out cargo rustc rustup rustfmt cargo-clippy clippy-driver rust-analyzer; \
     fi
 
-# The browser/E2E toolchain is only stubbed here: its Alpine packages are
-# installed in the final stage, where a package set cannot be moved into /out.
-# Like the stubs above, an EXTRA_PACKAGES Chromium is left alone, and switching
-# the toolchain or its packages does not invalidate the harness installs.
+# The browser/E2E toolchain stage. The Alpine packages are installed in the
+# final stage, where a package set cannot be moved into /out; the stubs for the
+# off state are built here. Like the stubs above, an EXTRA_PACKAGES Chromium is
+# left alone, and switching the toolchain or its packages does not invalidate
+# the harness installs.
 FROM base AS install-browser
 ARG E2E_BROWSER_TOOLCHAIN=""
+# A global puppeteer-core so a script can require it without a package.json.
+# The *-core variant installs no browser and reads no environment variable, so
+# it cannot interfere with a project's own dependencies. It is keyed on the
+# daily HARNESS_REFRESH (rebuild --refresh) rather than its own version pin:
+# puppeteer-core tracks the protocol of the Chromium the image installs, and
+# neither has a version the host could mirror, so one shared freshness key is
+# the simpler and consistent choice.
+ARG HARNESS_REFRESH=""
 COPY scripts/toolchain-stub.sh scripts/install-toolchain-stubs.sh /tmp/
 RUN set -e; \
     mkdir -p /out/usr/local/bin /out/usr/local/lib/harness-docker; \
     if [ "$E2E_BROWSER_TOOLCHAIN" != yes ]; then \
       /tmp/install-toolchain-stubs.sh /out chromium chromium-browser; \
+    fi; \
+    if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then \
+      npm install -g --ignore-scripts --prefix /out/usr/local puppeteer-core \
+        && rm -rf /root/.npm; \
+      node -e 'require("/out/usr/local/lib/node_modules/puppeteer-core"); console.log("puppeteer-core ok")'; \
     fi
 
 # ── Harness installs ─────────────────────────────────────────────
@@ -251,6 +265,9 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
 FROM base
 COPY --from=install-go /out/ /
 COPY --from=install-rust /out/ /
+# The global puppeteer-core lands in /out/usr/local/lib/node_modules; COPY of a
+# directory merges, so the global modules from `base` (typescript, pyright and
+# any EXTRA_NPM_PACKAGES) are preserved, not replaced.
 COPY --from=install-browser /out/ /
 # Rust comes with cargo-audit, cargo-deny, cmake and sccache from Alpine, which
 # ship prebuilt binaries and do not depend on Alpine's own rust or cargo, so

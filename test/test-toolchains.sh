@@ -354,9 +354,17 @@ if grep -Fq 'SCCACHE_DIR' "$ROOT/scripts/entrypoint.sh"; then echo 'entrypoint m
 grep -Fq 'if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cargo-deny cmake perl sccache; fi' "$ROOT/Dockerfile"
 if grep -E 'cargo install[^#]*(cargo-audit|cargo-deny)' "$ROOT/Dockerfile" >/dev/null; then echo 'cargo-audit/deny must not be cargo-installed' >&2; exit 1; fi
 # The browser packages come only with the browser toolchain on, as Alpine
-# packages, and no global npm driver package is shipped.
+# packages. With the toolchain on, a global puppeteer-core installs in the
+# browser stage into /out: scripts only, so no browser download and no
+# postinstall can run, keyed on the daily HARNESS_REFRESH, with a require
+# smoke check. Nothing may npm-install any playwright variant globally, and
+# the full `puppeteer` package must never appear, not even on a line that
+# also installs puppeteer-core, so puppeteer is checked word by word.
 grep -Fq 'if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then apk add --no-cache chromium chromium-swiftshader font-freefont font-noto ffmpeg; fi' "$ROOT/Dockerfile"
-if grep -E 'npm install[^#]*(puppeteer|playwright)' "$ROOT/Dockerfile" >/dev/null; then echo 'no global puppeteer/playwright in the image' >&2; exit 1; fi
+grep -Fq 'npm install -g --ignore-scripts --prefix /out/usr/local puppeteer-core' "$ROOT/Dockerfile"
+grep -Fq 'require("/out/usr/local/lib/node_modules/puppeteer-core")' "$ROOT/Dockerfile"
+if grep -E 'npm install[^#]*playwright' "$ROOT/Dockerfile" >/dev/null; then echo 'playwright must not be npm-installed' >&2; exit 1; fi
+if grep 'npm install' "$ROOT/Dockerfile" | sed 's/#.*//' | tr ' ' '\n' | grep -Fxq puppeteer; then echo 'the full puppeteer package must not be npm-installed' >&2; exit 1; fi
 # The stub stage writes the stubs only when the toolchain is off; a Chromium
 # that EXTRA_PACKAGES brought into `base` is present in this stage too, so the
 # stub installer leaves it alone.
