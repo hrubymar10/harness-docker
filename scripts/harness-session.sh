@@ -29,7 +29,9 @@ if [ -n "$SESSION_ID" ]; then
     # so either it finds that pidfile or this check finds its marker.
     CANCEL_FILE="$SESSION_PID_DIR/$HARNESS-session-${SESSION_ID}.cancelled"
     if [ -e "$CANCEL_FILE" ]; then
-        rm -f "$PID_FILE" "$CANCEL_FILE"
+        # busybox rm -f exits 1 if the launcher removed these first; the
+        # cancellation is still complete.
+        rm -f "$PID_FILE" "$CANCEL_FILE" 2>/dev/null || :
         exit 143
     fi
 fi
@@ -89,7 +91,8 @@ session_running() {
 # shellcheck disable=SC2329
 cleanup() {
     trap '' HUP TERM INT EXIT
-    [ -n "$PID_FILE" ] && rm -f "$PID_FILE"
+    # The stop exec may remove the pidfile at the same time.
+    [ -n "$PID_FILE" ] && rm -f "$PID_FILE" 2>/dev/null || :
     kill -TERM 0 2>/dev/null
     # File for the ps fallback of session_running, which is the only caller.
     # Without it the lister would have to run in a subshell, and a subshell
@@ -141,5 +144,5 @@ EXIT_CODE=$?
 
 trap - HUP TERM INT EXIT
 exec 3<&-
-[ -n "$PID_FILE" ] && rm -f "$PID_FILE"
+[ -n "$PID_FILE" ] && rm -f "$PID_FILE" 2>/dev/null || :
 exit "$EXIT_CODE"

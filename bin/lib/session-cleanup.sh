@@ -238,7 +238,10 @@ start_session_watchdog() {
         pid=$(cat "$f")
         echo "pidfile_found pid=$pid"
         kill -HUP "$pid" 2>/dev/null
-        rm -f "$f"
+        # The wrapper removes the pidfile on HUP too; busybox rm -f exits 1 when
+        # the file vanishes between its stat and unlink, which is not a failure.
+        rm -f "$f" 2>/dev/null || :
+        exit 0
       '"'"' sh "$pidfile" 2>/dev/null)
       status=$?
       log "watchdog_attempt attempt=$attempt status=$status result=${result:-none}"
@@ -288,7 +291,9 @@ _do_session_cleanup() {
     pid=$(cat "$f")
     echo "pidfile_found pid=$pid"
     kill -HUP "$pid" 2>/dev/null
-    rm -f "$f"
+    # The wrapper trap can remove the file first; busybox rm -f exits 1 on
+    # that race, which says nothing about the cleanup.
+    rm -f "$f" 2>/dev/null || :
   ' sh "$pidfile" 2>/dev/null)
   status=$?
   _session_debug_log "_do_session_cleanup session_id=$session_id status=$status result=${result:-none}"
@@ -335,7 +340,9 @@ stop_session_now() {
     else
       echo "stopped pid=$pid"
     fi
-    rm -f "$f" "$cancel"
+    # The wrapper trap removes the pidfile on the HUP too; busybox rm -f
+    # exits 1 when its unlink loses that race, which must not fail the stop.
+    rm -f "$f" "$cancel" 2>/dev/null || :
   ' sh "$pidfile" "$timeout" 2>/dev/null)
   status=$?
   # The result is also left in _stop_session_now_result, so the caller can map
