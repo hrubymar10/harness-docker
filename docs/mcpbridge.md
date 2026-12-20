@@ -108,9 +108,16 @@ OpenCode:
 opencode-docker mcp add mcpbridge --url http://host.docker.internal:9976/mcp
 ```
 
-Pi does not include MCP support. With a compatible MCP adapter installed, add
-the gateway to the adapter config under the mounted Pi state directory (normally
-`~/.pi/agent/mcp.json`), then launch it with `pi-docker`:
+Pi speaks MCP natively since 1.10; it connects to stdio and streamable HTTP
+servers listed in the mounted Pi state directory (`~/.pi/agent/mcp.json`).
+Register the gateway and launch it with `pi-docker`:
+
+```bash
+pi-docker mcp add mcpbridge --url http://host.docker.internal:9976/mcp
+```
+
+The same registration in `~/.pi/agent/mcp.json`, for older releases that need
+an external MCP adapter installed into the sandbox:
 
 ```json
 {"mcpServers":{"mcpbridge":{"url":"http://host.docker.internal:9976/mcp"}}}

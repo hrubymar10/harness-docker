@@ -206,7 +206,8 @@ RUN if [ -n "$PI_VERSION" ]; then \
          && test -d "$pi_package/node_modules/@esbuild/$esbuild_platform" \
          && find "$pi_package/node_modules/@esbuild" -mindepth 1 -maxdepth 1 ! -name "$esbuild_platform" -exec rm -rf {} + \
          && (cd "$pi_package" && node -e 'require("esbuild").transformSync("let ok = true")'); \
-       fi
+       fi \
+    && /opt/harness-prefix/pi/bin/pi --version
 
 FROM base AS install-codex
 ARG CODEX_VERSION=""
