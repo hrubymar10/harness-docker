@@ -859,8 +859,11 @@ if [[ -d /proc/self ]]; then
     status=0; answer=$(probe "$(date +%s)" 2>"$TMP/probe-err") || status=$?
     [[ "$status" == 1 && -z "$answer" && -s "$TMP/probe-err" ]] || { echo "token '$token_override' not refused" >&2; exit 1; }
   done
-  # A well-formed token whose session never existed answers ended.
-  token_override='cid-pinned:1-2-3'
+  # A well-formed token whose session never existed answers ended. The id is
+  # unique to this run: pgrep -f looks at command lines, and a concurrent suite
+  # probing its own literal id would otherwise match this run's probe.
+  unknown_sid="unknown-$$-$RANDOM"
+  token_override="cid-pinned:$unknown_sid"
   status=0; answer=$(probe "$(date +%s)" 2>/dev/null) || status=$?
   [[ "$status" == 0 && "$answer" == ended ]] || { echo "unknown token: $status '$answer'" >&2; exit 1; }
   unset token_override
@@ -890,12 +893,13 @@ if [[ -d /proc/self ]]; then
   status=0; answer=$(probe "$(date +%s)" 2>/dev/null) || status=$?
   [[ "$status" == 0 && "$answer" == ended ]] || { echo "ended session: $status '$answer'" >&2; exit 1; }
   # A cancel marker without a launcher or a heartbeat answers ended too.
-  : > "$TMP/pids/claude-session-fake2-1-2.cancelled"
-  token_override='cid-pinned:fake2-1-2'
+  fake_sid="fake2-$$-$RANDOM"
+  : > "$TMP/pids/claude-session-$fake_sid.cancelled"
+  token_override="cid-pinned:$fake_sid"
   status=0; answer=$(probe "$(date +%s)" 2>/dev/null) || status=$?
   [[ "$status" == 0 && "$answer" == ended ]] || { echo "cancelled session: $status '$answer'" >&2; exit 1; }
   unset token_override
-  rm -f "$TMP/pids/claude-session-fake2-1-2.cancelled"
+  rm -f "$TMP/pids/claude-session-$fake_sid.cancelled"
   # A fresh heartbeat in any generation keeps the answer starting, so a
   # launcher in another process namespace is not taken for ended.
   # Its own generation directory, so the ended session's watchdog cannot
@@ -907,14 +911,15 @@ if [[ -d /proc/self ]]; then
   [[ "$(probe "$(date +%s)")" == ended ]] || { echo "no pidfile, no heartbeat, no launcher did not answer ended" >&2; exit 1; }
   # A probe that answers ended for a session that has not started cancels a
   # wrapper that starts later: it exits 143 and never runs its harness.
-  rm -f "$TMP/pids/claude-session-late9-1-2.cancelled" "$HARNESS_PID_FILE"
-  token_override='cid-pinned:late9-1-2'
+  late_sid="late9-$$-$RANDOM"
+  rm -f "$TMP/pids/claude-session-$late_sid.cancelled" "$HARNESS_PID_FILE"
+  token_override="cid-pinned:$late_sid"
   status=0; answer=$(probe "$(date +%s)" 2>/dev/null) || status=$?
   unset token_override
-  [[ "$status" == 0 && "$answer" == ended && -e "$TMP/pids/claude-session-late9-1-2.cancelled" ]] \
+  [[ "$status" == 0 && "$answer" == ended && -e "$TMP/pids/claude-session-$late_sid.cancelled" ]] \
     || { echo "probe of an unstarted session: $status '$answer'" >&2; exit 1; }
   status=0
-  (cd "$project"; env CLAUDE_SESSION_ID=late9-1-2 HARNESS_DOCKER_SESSION_PID_DIR="$TMP/pids" "$TMP/session-bin/claude-session" </dev/null >/dev/null 2>&1) || status=$?
+  (cd "$project"; env CLAUDE_SESSION_ID="$late_sid" HARNESS_DOCKER_SESSION_PID_DIR="$TMP/pids" "$TMP/session-bin/claude-session" </dev/null >/dev/null 2>&1) || status=$?
   [[ "$status" == 143 && ! -e "$HARNESS_PID_FILE" ]] || { echo "a wrapper started after the probe was not cancelled (exit $status)" >&2; exit 1; }
   unset token_override
 fi
