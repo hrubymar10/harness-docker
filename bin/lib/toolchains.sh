@@ -144,8 +144,10 @@ resolve_toolchains() {
       if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then
         die "GLIBC_PYTHON_VERSIONS must list Python minor versions such as 3.13 (got '$glibc_entry')"
       fi
+      # The raw list stays as it was: `start` resolves once outside a build
+      # and again inside it, and that second pass must still see the entry
+      # to stop the build.
       GLIBC_PYTHON_NOTE="invalid list"
-      GLIBC_PYTHON_VERSIONS=""
       glibc_valid=false
       break
     fi
@@ -159,9 +161,10 @@ resolve_toolchains() {
       GLIBC_PYTHON_VERSIONS=""
     fi
   fi
-  if [[ -n "$GLIBC_PYTHON_VERSIONS" ]]; then
+  if [[ "$glibc_valid" == true && -n "$GLIBC_PYTHON_VERSIONS" ]]; then
     for glibc_pkg in ${EXTRA_PACKAGES:-}; do
-      case "$glibc_pkg" in
+      # apk also takes a package with a version constraint (gcompat=1.1.0-r4).
+      case "${glibc_pkg%%[=<>~]*}" in
         gcompat|libc6-compat)
           if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then
             die 'GLIBC_PYTHON_VERSIONS cannot be combined with gcompat or libc6-compat in EXTRA_PACKAGES: both install the glibc loader path'
@@ -192,9 +195,9 @@ print_toolchain_summary() {
   toolchain_status_line Rust "$RUST_TOOLCHAIN" "$RUST_VERSION" "${RUST_NOTE:-}" | sed 's/^/  /'
   toolchain_status_line Browser "$E2E_BROWSER_TOOLCHAIN" "${BROWSER_VERSION:-}" "${BROWSER_NOTE:-}" | sed 's/^/  /'
   local python_mode=off python_version="$GLIBC_PYTHON_VERSIONS"
-  [[ -z "$GLIBC_PYTHON_VERSIONS" ]] || python_mode=glibc
-  # A conflict note replaces the list on the status line.
-  [[ "${GLIBC_PYTHON_NOTE:-}" != 'conflicts with EXTRA_PACKAGES' ]] || python_version=""
+  [[ -z "$GLIBC_PYTHON_VERSIONS" || "${GLIBC_PYTHON_NOTE:-}" == 'invalid list' ]] || python_mode=glibc
+  # A note replaces the list on the status line.
+  [[ -z "${GLIBC_PYTHON_NOTE:-}" ]] || python_version=""
   toolchain_status_line Python "$python_mode" "$python_version" "${GLIBC_PYTHON_NOTE:-}" | sed 's/^/  /'
 }
 
@@ -226,8 +229,9 @@ toolchain_compose_yaml() {
   # mirrored home would win and refuse manylinux wheels. uv ignores glibc
   # Pythons stored as managed installs on a musl host, so PATH is the only
   # channel; the variable comes from the override, not the image, so with the
-  # list off the image carries none of it.
-  if [[ -n "${GLIBC_PYTHON_VERSIONS:-}" ]]; then
+  # list off the image carries none of it. An invalid list keeps its raw value
+  # for the build to reject, so it adds nothing here.
+  if [[ -n "${GLIBC_PYTHON_VERSIONS:-}" && "${GLIBC_PYTHON_NOTE:-}" != 'invalid list' ]]; then
     [[ -n "$env" ]] || env=$'\n    environment:'
     env+=$'\n      UV_PYTHON_PREFERENCE: system'
   fi
