@@ -21,9 +21,10 @@ for files in '-f docker-compose.yml' '-f docker-compose.yml -f config/docker-com
   for key in DOCKER_HOST GITHUB_TOKEN GITLAB_TOKEN OPENAI_API_KEY ANTHROPIC_API_KEY MISTRAL_API_KEY CLAUDE_CONFIG_DIR CODEX_HOME PI_CODING_AGENT_DIR VIBE_HOME AWS_AI_PROXY_ENABLED; do grep -q "^      $key:" "$TMP/out"; done
   for key in OPENCODE_CONFIG_DIR XDG_CONFIG_HOME XDG_DATA_HOME; do if grep -q "^      $key:" "$TMP/out"; then exit 1; fi; done
   if grep -Fq "$home/go/pkg" "$TMP/out"; then exit 1; fi  # added by the toolchain override only
-  for arg in HOST_UID HOST_USER HOST_HOME GO_VERSION RUST_VERSION E2E_BROWSER_TOOLCHAIN CONTAINER_SHELL EXTRA_PACKAGES EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES EXTRA_NPM_PACKAGES CC_VERSION CODEX_VERSION PI_VERSION VIBE_VERSION OPENCODE_VERSION VERSION; do grep -q "^        $arg:" "$TMP/out"; done
+  for arg in HOST_UID HOST_USER HOST_HOME GO_VERSION RUST_VERSION E2E_BROWSER_TOOLCHAIN GLIBC_PYTHON_VERSIONS CONTAINER_SHELL EXTRA_PACKAGES EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES EXTRA_NPM_PACKAGES CC_VERSION CODEX_VERSION PI_VERSION VIBE_VERSION OPENCODE_VERSION VERSION; do grep -q "^        $arg:" "$TMP/out"; done
   # The driver variables come only from the controller's toolchain override,
   # never as build arguments or image-level environment entries.
   if grep -Eq 'PUPPETEER|PLAYWRIGHT' "$TMP/out"; then exit 1; fi
+  if grep -Fq 'UV_PYTHON_PREFERENCE' "$TMP/out"; then exit 1; fi
 done
 echo 'compose config: ok'

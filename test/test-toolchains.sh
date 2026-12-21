@@ -10,7 +10,7 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin" "$TMP/hostgo" "$TMP/hostrust" "$TMP/tools"
 # A PATH holding only what the resolver needs, so a real go or rustc on the
 # machine running the test cannot leak in as a host tool.
-for tool in bash awk sed head tr grep wc printf cat mkdir install ln dirname; do
+for tool in bash awk sed head tr sort grep wc printf cat mkdir install ln dirname; do
   src=$(command -v "$tool" 2>/dev/null || true)
   [[ "$src" == /* ]] && ln -s "$src" "$TMP/tools/$tool"
 done
@@ -40,7 +40,7 @@ resolve() { # <host go: y|n> <host rust: y|n> VAR=value... -> "GO|RUST|GOMODE|RU
   shift 2
   (
     unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES \
-      E2E_BROWSER_TOOLCHAIN BROWSER_VERSION
+      E2E_BROWSER_TOOLCHAIN BROWSER_VERSION GLIBC_PYTHON_VERSIONS GLIBC_PYTHON_NOTE EXTRA_PACKAGES
     export PATH="$hostpath" TOOLCHAIN_BUILD=true
     for kv in "$@"; do export "${kv?}"; done
     die() { echo "Error: $*" >&3; exit 1; }  # fd 3 keeps errors while notes are dropped
@@ -55,7 +55,7 @@ resolve() { # <host go: y|n> <host rust: y|n> VAR=value... -> "GO|RUST|GOMODE|RU
 resolve_browser() { # VAR=value... -> "E2E_BROWSER_TOOLCHAIN|BROWSER_VERSION"
   (
     unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES \
-      E2E_BROWSER_TOOLCHAIN BROWSER_VERSION
+      E2E_BROWSER_TOOLCHAIN BROWSER_VERSION GLIBC_PYTHON_VERSIONS GLIBC_PYTHON_NOTE EXTRA_PACKAGES
     export PATH="$TMP/bin:$TMP/tools" TOOLCHAIN_BUILD=true
     for kv in "$@"; do export "${kv?}"; done
     die() { echo "Error: $*" >&3; exit 1; }
@@ -63,6 +63,22 @@ resolve_browser() { # VAR=value... -> "E2E_BROWSER_TOOLCHAIN|BROWSER_VERSION"
     source "$ROOT/bin/lib/toolchains.sh"
     resolve_toolchains 2>/dev/null
     printf '%s|%s' "$E2E_BROWSER_TOOLCHAIN" "$BROWSER_VERSION"
+  ) 3>&2
+}
+
+# Glibc Python resolution in the same subshell shape:
+# "GLIBC_PYTHON_VERSIONS|GLIBC_PYTHON_NOTE".
+resolve_glibc_python() { # VAR=value... -> "VERSIONS|NOTE"
+  (
+    unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES \
+      E2E_BROWSER_TOOLCHAIN BROWSER_VERSION GLIBC_PYTHON_VERSIONS GLIBC_PYTHON_NOTE EXTRA_PACKAGES
+    export PATH="$TMP/bin:$TMP/tools" TOOLCHAIN_BUILD=true
+    for kv in "$@"; do export "${kv?}"; done
+    die() { echo "Error: $*" >&3; exit 1; }
+    # shellcheck source=bin/lib/toolchains.sh
+    source "$ROOT/bin/lib/toolchains.sh"
+    resolve_toolchains 2>/dev/null
+    printf '%s|%s' "$GLIBC_PYTHON_VERSIONS" "${GLIBC_PYTHON_NOTE:-}"
   ) 3>&2
 }
 
@@ -167,6 +183,31 @@ grep -Fq "E2E_BROWSER_TOOLCHAIN must be yes or no (got 'maybe')" <<< "$out"
 assert_eq "$(resolve_browser E2E_BROWSER_TOOLCHAIN=maybe TOOLCHAIN_BUILD=false)" 'maybe|' 'non-build bad browser mode is not fatal'
 out=$( (export TOOLCHAIN_BUILD=false E2E_BROWSER_TOOLCHAIN=yes PATH="$TMP/bin:$TMP/tools"; die() { exit 1; }; source "$ROOT/bin/lib/toolchains.sh"; unset GO_TOOLCHAIN GO_VERSION RUST_VERSION; resolve_toolchains; print_toolchain_summary) )
 grep -Fq 'Browser mode=yes  version=chromium' <<< "$out"
+
+# The glibc Python list: no host version and no network lookup.
+assert_eq "$(resolve_glibc_python)" '|' 'glibc python unset'
+assert_eq "$(resolve_glibc_python GLIBC_PYTHON_VERSIONS=3.13)" '3.13|' 'glibc python single'
+assert_eq "$(resolve_glibc_python 'GLIBC_PYTHON_VERSIONS= 3.14  3.13 3.13 ')" '3.13 3.14|' 'glibc python normalised'
+assert_eq "$(resolve_glibc_python 'GLIBC_PYTHON_VERSIONS=3.13 3.9')" '3.9 3.13|' 'glibc python numeric sort'
+assert_eq "$(resolve_glibc_python GLIBC_PYTHON_VERSIONS=3.13 MOCK_OFFLINE=1)" '3.13|' 'glibc python needs no network'
+for bad in 3 3.13.1 python3.13 2.7; do
+  if out=$(resolve_glibc_python "GLIBC_PYTHON_VERSIONS=$bad" 2>&1); then echo "glibc python $bad unexpectedly succeeded" >&2; exit 1; fi
+  grep -Fq "GLIBC_PYTHON_VERSIONS must list Python minor versions such as 3.13 (got '$bad')" <<< "$out"
+  assert_eq "$(resolve_glibc_python "GLIBC_PYTHON_VERSIONS=$bad" TOOLCHAIN_BUILD=false)" '|invalid list' "non-build invalid glibc python $bad"
+done
+for pkg in gcompat libc6-compat; do
+  if out=$(resolve_glibc_python GLIBC_PYTHON_VERSIONS=3.13 "EXTRA_PACKAGES=curl $pkg" 2>&1); then echo "glibc python with $pkg unexpectedly succeeded" >&2; exit 1; fi
+  grep -Fq 'GLIBC_PYTHON_VERSIONS cannot be combined with gcompat or libc6-compat in EXTRA_PACKAGES: both install the glibc loader path' <<< "$out"
+  assert_eq "$(resolve_glibc_python GLIBC_PYTHON_VERSIONS=3.13 "EXTRA_PACKAGES=curl $pkg" TOOLCHAIN_BUILD=false)" '3.13|conflicts with EXTRA_PACKAGES' "non-build $pkg conflict"
+done
+assert_eq "$(resolve_glibc_python EXTRA_PACKAGES=gcompat)" '|' 'gcompat without glibc python'
+assert_eq "$(resolve_glibc_python GLIBC_PYTHON_VERSIONS=3.13 EXTRA_PACKAGES=gcompat-extra)" '3.13|' 'gcompat prefix does not conflict'
+out=$( (unset GO_TOOLCHAIN GO_VERSION RUST_VERSION E2E_BROWSER_TOOLCHAIN GLIBC_PYTHON_NOTE EXTRA_PACKAGES; export TOOLCHAIN_BUILD=false GLIBC_PYTHON_VERSIONS='3.13 3.14' PATH="$TMP/bin:$TMP/tools"; die() { exit 1; }; source "$ROOT/bin/lib/toolchains.sh"; resolve_toolchains; print_toolchain_summary) )
+assert_eq "$(grep -F 'Python  ' <<< "$out")" '  Python  mode=glibc version=3.13 3.14' 'glibc python status line'
+out=$( (unset GO_TOOLCHAIN GO_VERSION RUST_VERSION E2E_BROWSER_TOOLCHAIN GLIBC_PYTHON_VERSIONS GLIBC_PYTHON_NOTE EXTRA_PACKAGES; export TOOLCHAIN_BUILD=false PATH="$TMP/bin:$TMP/tools"; die() { exit 1; }; source "$ROOT/bin/lib/toolchains.sh"; resolve_toolchains; print_toolchain_summary) )
+assert_eq "$(grep -F 'Python  ' <<< "$out")" '  Python  mode=off  version=not installed' 'python off status line'
+out=$( (unset GO_TOOLCHAIN GO_VERSION RUST_VERSION E2E_BROWSER_TOOLCHAIN GLIBC_PYTHON_NOTE EXTRA_PACKAGES; export TOOLCHAIN_BUILD=false GLIBC_PYTHON_VERSIONS=3 PATH="$TMP/bin:$TMP/tools"; die() { exit 1; }; source "$ROOT/bin/lib/toolchains.sh"; resolve_toolchains; print_toolchain_summary) )
+assert_eq "$(grep -F 'Python  ' <<< "$out")" '  Python  mode=off  version=invalid list' 'python invalid status line'
 # Stubs: one line on stderr, exit 1, named for the right setting.
 mkdir -p "$TMP/stubs"
 for cmd in go gofmt gopls cargo rustc rustup rustfmt cargo-clippy clippy-driver rust-analyzer chromium chromium-browser; do
@@ -195,7 +236,8 @@ render() { # VAR=value... -> compose config of the base file plus the toolchain 
   (
     export HOST_HOME="$home" HOME="$home"
     unset GOPATH CARGO_HOME SCCACHE SCCACHE_DIR SCCACHE_CACHE_SIZE GO_VERSION RUST_VERSION \
-      E2E_BROWSER_TOOLCHAIN PUPPETEER_SKIP_DOWNLOAD PUPPETEER_EXECUTABLE_PATH PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD
+      E2E_BROWSER_TOOLCHAIN PUPPETEER_SKIP_DOWNLOAD PUPPETEER_EXECUTABLE_PATH PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD \
+      GLIBC_PYTHON_VERSIONS GLIBC_PYTHON_NOTE EXTRA_PACKAGES UV_PYTHON_PREFERENCE
     for kv in "$@"; do export "${kv?}"; done
     # shellcheck source=bin/lib/toolchains.sh
     source "$ROOT/bin/lib/toolchains.sh"
@@ -215,6 +257,7 @@ if grep -Fq 'CARGO_HOME' <<< "$out"; then echo 'CARGO_HOME set while Rust is off
 for var in PUPPETEER_SKIP_DOWNLOAD PUPPETEER_EXECUTABLE_PATH PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD; do
   if grep -Eq "^      $var:" <<< "$out"; then echo "$var set while the browser toolchain is off" >&2; exit 1; fi
 done
+if grep -Eq '^      UV_PYTHON_PREFERENCE:' <<< "$out"; then echo 'UV_PYTHON_PREFERENCE set while glibc Python is off' >&2; exit 1; fi
 [[ ! -e "$home/go" && ! -e "$home/.cargo" ]]
 grep -Eq '^        GO_VERSION: ""$|^        GO_VERSION: ' <<< "$out"
 
@@ -372,7 +415,26 @@ grep -Fq 'install-toolchain-stubs.sh /out chromium chromium-browser' "$ROOT/Dock
 # The image keeps the host-mirrored bin directories ahead of the toolchains.
 awk '/^ENV PATH="\/usr\/local\/go\/bin/ {g=NR} /^ENV PATH="\$\{HOST_HOME\}\/.local\/bin/ {l=NR} END {exit !(g && l && l > g)}' "$ROOT/Dockerfile"
 
+# Glibc Python: uv prefers the PATH interpreters only when the list is set,
+# and the variable comes from the override, never from the image.
+out=$(render GLIBC_PYTHON_VERSIONS=3.13)
+grep -Fq 'UV_PYTHON_PREFERENCE: system' <<< "$out"
+if grep -Fq 'UV_PYTHON_PREFERENCE' "$ROOT/Dockerfile" || grep -Fq 'UV_PYTHON_PREFERENCE' "$ROOT/docker-compose.yml"; then
+  echo 'UV_PYTHON_PREFERENCE must not be an image ARG/ENV or a compose entry' >&2; exit 1
+fi
+out=$(render GLIBC_PYTHON_VERSIONS=3.13 E2E_BROWSER_TOOLCHAIN=yes RUST_VERSION=1.85.0)
+grep -Fq 'UV_PYTHON_PREFERENCE: system' "$TMP/override.yml"
+grep -Fq 'PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium-browser' "$TMP/override.yml"
+grep -Fq 'RUSTC_WRAPPER: sccache' "$TMP/override.yml"
+awk '/PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD/ {p=NR} /UV_PYTHON_PREFERENCE/ {u=NR} END {exit !(p && u && u > p)}' "$TMP/override.yml"
+# Dockerfile structure of the glibc Python stage.
+grep -Fq 'FROM debian:trixie-slim AS install-glibc-python' "$ROOT/Dockerfile"
+grep -Fq 'COPY --from=install-glibc-python /out/ /' "$ROOT/Dockerfile"
+grep -Fq 'uv python install --no-cache --no-bin --install-dir' "$ROOT/Dockerfile"
+awk '/^FROM .* AS install-glibc-python/ {g=1} g && /dpkg -L libc6 libgcc-s1 libstdc\+\+6 zlib1g/ {d=NR} g && /^ARG GLIBC_PYTHON_VERSIONS/ {a=NR} END {exit !(g && d && a && a > d)}' "$ROOT/Dockerfile"
+
 # Both off: nothing extra at all.
-assert_eq "$( (export HOST_HOME="$home" HOME="$home"; unset GO_VERSION RUST_VERSION GOPATH E2E_BROWSER_TOOLCHAIN; source "$ROOT/bin/lib/toolchains.sh"; toolchain_compose_yaml) )" '' 'both off emits nothing'
-assert_eq "$( (export HOST_HOME="$home" HOME="$home" E2E_BROWSER_TOOLCHAIN=yes; unset GO_VERSION RUST_VERSION GOPATH; source "$ROOT/bin/lib/toolchains.sh"; toolchain_compose_yaml) )" "$(printf 'services:\n  harness:\n    environment:\n      PUPPETEER_SKIP_DOWNLOAD: \x27true\x27\n      PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium-browser\n      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: \x271\x27')" 'browser-only override is exactly the driver environment'
+assert_eq "$( (export HOST_HOME="$home" HOME="$home"; unset GO_VERSION RUST_VERSION GOPATH E2E_BROWSER_TOOLCHAIN GLIBC_PYTHON_VERSIONS; source "$ROOT/bin/lib/toolchains.sh"; toolchain_compose_yaml) )" '' 'both off emits nothing'
+assert_eq "$( (export HOST_HOME="$home" HOME="$home" E2E_BROWSER_TOOLCHAIN=yes; unset GO_VERSION RUST_VERSION GOPATH GLIBC_PYTHON_VERSIONS; source "$ROOT/bin/lib/toolchains.sh"; toolchain_compose_yaml) )" "$(printf 'services:\n  harness:\n    environment:\n      PUPPETEER_SKIP_DOWNLOAD: \x27true\x27\n      PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium-browser\n      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: \x271\x27')" 'browser-only override is exactly the driver environment'
+assert_eq "$( (export HOST_HOME="$home" HOME="$home" GLIBC_PYTHON_VERSIONS=3.13; unset GO_VERSION RUST_VERSION GOPATH E2E_BROWSER_TOOLCHAIN; source "$ROOT/bin/lib/toolchains.sh"; toolchain_compose_yaml) )" "$(printf 'services:\n  harness:\n    environment:\n      UV_PYTHON_PREFERENCE: system')" 'glibc python-only override is exactly the preference'
 echo 'toolchains: ok'

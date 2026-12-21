@@ -87,6 +87,11 @@ user's temporary files to sandbox processes.
   Chromium, only stop trusting a distrusted CA once
   their own release does; a rebuild picks up such a release when Alpine or the
   harness publishes it.
+- With `GLIBC_PYTHON_VERSIONS` set the image takes binaries from two more
+  sources, the `debian:trixie-slim` image (the glibc runtime) and the
+  python-build-standalone CPython builds uv downloads. The glibc runtime is not
+  upgraded by `apk upgrade`, only when its stage rebuilds. The glibc Pythons
+  verify TLS against the image's OS trust store, which every rebuild upgrades.
 - With the browser toolchain on, Chromium in the sandbox must run with
   `--no-sandbox`: Docker's default seccomp profile blocks the unprivileged
   namespace calls Chromium's internal sandbox needs, and its SUID helper cannot

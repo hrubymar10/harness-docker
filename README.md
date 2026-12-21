@@ -64,7 +64,11 @@ headless Chromium, fonts, the ffmpeg CLI, and a global `puppeteer-core`, with
 the Puppeteer/Playwright environment variables added to the container only
 while it is on. See
 [Language toolchains](docs/setup.md#language-toolchains) and
-[Browser / E2E toolchain](docs/setup.md#browser--e2e-toolchain).
+[Browser / E2E toolchain](docs/setup.md#browser--e2e-toolchain). The opt-in
+glibc Python toolchain is switched by `GLIBC_PYTHON_VERSIONS` (space-separated
+Python minor versions; default empty = off), which installs glibc CPython builds
+plus the glibc runtime so uv can install manylinux-only wheels; see
+[Glibc Python](docs/setup.md#glibc-python).
 
 ## Documentation
 

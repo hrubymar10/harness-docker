@@ -1,13 +1,16 @@
 # shellcheck shell=bash
 
 # Language toolchains that the image can include (Go, Rust) plus the browser/E2E
-# toolchain. Go and Rust are switched by <NAME>_TOOLCHAIN=yes|auto|no (default
-# auto) and resolved on the host before the build into a <NAME>_VERSION build
-# argument; an empty version means the toolchain is not installed and the image
-# gets stub commands instead. The browser toolchain has no version and no host
-# tool to mirror, so it is switched by E2E_BROWSER_TOOLCHAIN=yes|no (default no).
-# Sourced by harness-docker-ctrl, which runs under macOS bash 3.2: no
-# associative arrays, no case modification, no letter ranges.
+# toolchain and the opt-in glibc Python interpreters. Go and Rust are switched
+# by <NAME>_TOOLCHAIN=yes|auto|no (default auto) and resolved on the host before
+# the build into a <NAME>_VERSION build argument; an empty version means the
+# toolchain is not installed and the image gets stub commands instead. The
+# browser toolchain has no version and no host tool to mirror, so it is
+# switched by E2E_BROWSER_TOOLCHAIN=yes|no (default no). GLIBC_PYTHON_VERSIONS
+# is a list of Python minor versions (default empty = off); it resolves no host
+# version and does no network lookup. Sourced by harness-docker-ctrl, which runs
+# under macOS bash 3.2: no associative arrays, no case modification, no letter
+# ranges.
 
 TOOLCHAIN_GO_FALLBACK=go1.26.0
 TOOLCHAIN_GO_RE='^go[0-9]+\.[0-9]+(\.[0-9]+)?((rc|beta)[0-9]+)?$'
@@ -100,14 +103,17 @@ toolchain_resolve_one() {
   TOOLCHAIN_RESULT="$version"
 }
 
-# Validate and resolve both toolchains and the browser toolchain; exports
-# GO_TOOLCHAIN, RUST_TOOLCHAIN, GO_VERSION and RUST_VERSION (empty when off),
-# E2E_BROWSER_TOOLCHAIN (yes or no) and BROWSER_VERSION. With the browser
-# toolchain on, toolchain_compose_yaml adds the driver variables that point
-# Node browser drivers at the system Chromium to the container environment, so
-# a project's `npm install` does not download a browser it could not run on
-# musl anyway. Fails when an EXTRA_* package list is set for a toolchain that
-# is off.
+# Validate and resolve both toolchains, the browser toolchain and the glibc
+# Python list; exports GO_TOOLCHAIN, RUST_TOOLCHAIN, GO_VERSION and RUST_VERSION
+# (empty when off), E2E_BROWSER_TOOLCHAIN (yes or no), BROWSER_VERSION and
+# GLIBC_PYTHON_VERSIONS (a normalised space-separated list of Python minor
+# versions, empty when off; no host version and no network lookup). With the
+# browser toolchain on, toolchain_compose_yaml adds the driver variables that
+# point Node browser drivers at the system Chromium to the container
+# environment, so a project's `npm install` does not download a browser it
+# could not run on musl anyway. With the glibc Python list set, it also points
+# uv at the PATH interpreters. Fails when an EXTRA_* package list is set for a
+# toolchain that is off, or when glibc Python conflicts with EXTRA_PACKAGES.
 resolve_toolchains() {
   GO_TOOLCHAIN="${GO_TOOLCHAIN:-auto}"
   RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-auto}"
@@ -131,6 +137,40 @@ resolve_toolchains() {
       if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then die "E2E_BROWSER_TOOLCHAIN must be yes or no (got '$E2E_BROWSER_TOOLCHAIN')"; fi
       BROWSER_NOTE="invalid mode" ;;
   esac
+  GLIBC_PYTHON_NOTE=""
+  local glibc_raw="${GLIBC_PYTHON_VERSIONS:-}" glibc_entry glibc_normalized="" glibc_valid=true glibc_pkg
+  for glibc_entry in $glibc_raw; do
+    if [[ ! "$glibc_entry" =~ ^3\.[0-9]+$ ]]; then
+      if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then
+        die "GLIBC_PYTHON_VERSIONS must list Python minor versions such as 3.13 (got '$glibc_entry')"
+      fi
+      GLIBC_PYTHON_NOTE="invalid list"
+      GLIBC_PYTHON_VERSIONS=""
+      glibc_valid=false
+      break
+    fi
+    glibc_normalized+="$glibc_entry"$'\n'
+  done
+  if [[ "$glibc_valid" == true ]]; then
+    if [[ -n "$glibc_normalized" ]]; then
+      GLIBC_PYTHON_VERSIONS=$(printf '%s' "$glibc_normalized" \
+        | sort -t. -k2,2n -u | tr '\n' ' ' | sed 's/ $//')
+    else
+      GLIBC_PYTHON_VERSIONS=""
+    fi
+  fi
+  if [[ -n "$GLIBC_PYTHON_VERSIONS" ]]; then
+    for glibc_pkg in ${EXTRA_PACKAGES:-}; do
+      case "$glibc_pkg" in
+        gcompat|libc6-compat)
+          if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then
+            die 'GLIBC_PYTHON_VERSIONS cannot be combined with gcompat or libc6-compat in EXTRA_PACKAGES: both install the glibc loader path'
+          fi
+          GLIBC_PYTHON_NOTE="conflicts with EXTRA_PACKAGES"
+          break ;;
+      esac
+    done
+  fi
   if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then
     [[ -n "$GO_VERSION" || -z "${EXTRA_GO_PACKAGES:-}" ]] \
       || die 'EXTRA_GO_PACKAGES is set but the Go toolchain is not installed; set GO_TOOLCHAIN=yes (or have Go on the host with auto), or unset EXTRA_GO_PACKAGES'
@@ -138,7 +178,7 @@ resolve_toolchains() {
       || die 'EXTRA_CARGO_PACKAGES is set but the Rust toolchain is not installed; set RUST_TOOLCHAIN=yes (or have Rust on the host with auto), or unset EXTRA_CARGO_PACKAGES'
   fi
   export GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION
-  export E2E_BROWSER_TOOLCHAIN BROWSER_VERSION
+  export E2E_BROWSER_TOOLCHAIN BROWSER_VERSION GLIBC_PYTHON_VERSIONS
 }
 
 toolchain_status_line() {
@@ -151,14 +191,21 @@ print_toolchain_summary() {
   toolchain_status_line Go "$GO_TOOLCHAIN" "$GO_VERSION" "${GO_NOTE:-}" | sed 's/^/  /'
   toolchain_status_line Rust "$RUST_TOOLCHAIN" "$RUST_VERSION" "${RUST_NOTE:-}" | sed 's/^/  /'
   toolchain_status_line Browser "$E2E_BROWSER_TOOLCHAIN" "${BROWSER_VERSION:-}" "${BROWSER_NOTE:-}" | sed 's/^/  /'
+  local python_mode=off python_version="$GLIBC_PYTHON_VERSIONS"
+  [[ -z "$GLIBC_PYTHON_VERSIONS" ]] || python_mode=glibc
+  # A conflict note replaces the list on the status line.
+  [[ "${GLIBC_PYTHON_NOTE:-}" != 'conflicts with EXTRA_PACKAGES' ]] || python_version=""
+  toolchain_status_line Python "$python_mode" "$python_version" "${GLIBC_PYTHON_NOTE:-}" | sed 's/^/  /'
 }
 
-# Compose override for the toolchain caches and the browser driver variables.
-# Resolved toolchains create and mount their host caches; an uncreatable
-# directory is skipped with a warning. With the browser toolchain on, the
-# driver variables that point Node at the system Chromium are added to the
-# container environment here rather than in the image, so the image carries
-# none of them (not even set-but-empty) when the toolchain is off. This also
+# Compose override for the toolchain caches, the browser driver variables and
+# the uv Python preference. Resolved toolchains create and mount their host
+# caches; an uncreatable directory is skipped with a warning. With the browser
+# toolchain on, the driver variables that point Node at the system Chromium are
+# added to the container environment here rather than in the image, so the
+# image carries none of them (not even set-but-empty) when the toolchain is
+# off. With GLIBC_PYTHON_VERSIONS set, the environment makes uv prefer the
+# Python interpreters on PATH. This also
 # runs during status/configuration, where creating empty cache dirs is
 # harmless and keeps the rendered mount allowlist consistent with builds.
 # Prints YAML on stdout, nothing when there is nothing to add.
@@ -174,6 +221,15 @@ toolchain_compose_yaml() {
     env+=$'\n      PUPPETEER_SKIP_DOWNLOAD: \'true\''
     env+=$'\n      PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium-browser'
     env+=$'\n      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: \'1\''
+  fi
+  # uv prefers its own managed Pythons by default, and a musl one left in the
+  # mirrored home would win and refuse manylinux wheels. uv ignores glibc
+  # Pythons stored as managed installs on a musl host, so PATH is the only
+  # channel; the variable comes from the override, not the image, so with the
+  # list off the image carries none of it.
+  if [[ -n "${GLIBC_PYTHON_VERSIONS:-}" ]]; then
+    [[ -n "$env" ]] || env=$'\n    environment:'
+    env+=$'\n      UV_PYTHON_PREFERENCE: system'
   fi
   if [[ -n "${GO_VERSION:-}" && -n "${GOPATH:-}" ]]; then
     if mkdir -p "$GOPATH/pkg" 2>/dev/null; then

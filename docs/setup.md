@@ -61,7 +61,8 @@ The Alpine-based image installs Docker tooling, Git, GitHub and GitLab CLIs,
 AWS CLI, Node.js tooling, Python tooling, debuggers, language servers, the
 optional Go and Rust toolchains (see
 [Language toolchains](#language-toolchains)), the optional browser/E2E toolchain
-(see [Browser / E2E toolchain](#browser--e2e-toolchain)), and the five supported
+(see [Browser / E2E toolchain](#browser--e2e-toolchain)), the optional glibc
+Python interpreters (see [Glibc Python](#glibc-python)), and the five supported
 harnesses. Build arguments include `GO_VERSION`, `RUST_VERSION`, `CC_VERSION`, `CODEX_VERSION`, `PI_VERSION`, `VIBE_VERSION`,
 `OPENCODE_VERSION`, and extra Alpine, npm, Go, Cargo, and Python package lists. Pinning
 a harness version makes builds reproducible; empty harness-version values select
@@ -278,6 +279,66 @@ When the toolchain is off the image carries stub commands for `chromium` and
 and exit 1. As with the language toolchains, a stub is skipped for a command
 `EXTRA_PACKAGES` already provides, so a Chromium installed that way is left
 alone when the switch is off.
+
+### Glibc Python
+
+The glibc Python toolchain installs CPython interpreters linked against glibc
+for projects whose dependencies publish only manylinux (glibc) wheels, such as
+`onnxruntime` on aarch64, which uv refuses on the image's musl base. It is
+switched in `config/.env`:
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `GLIBC_PYTHON_VERSIONS` | space-separated Python minor versions, e.g. `3.13` or `"3.13 3.14"` | empty = off |
+
+An entry must be a minor version such as `3.13`; the controller rejects any
+other value and normalises the list (duplicates removed, sorted numerically), so
+the same set always produces the same build argument and cache key. There is no
+`auto` and no version lookup: the list is the whole switch. The build pulls the
+`debian:trixie-slim` image once even with the list off (the stage then produces
+nothing).
+
+With the list set, the image carries the glibc runtime (about 7 MB) in
+`/usr/lib/<triplet>` with the loader at its standard path, and one
+python-build-standalone CPython per listed version (about 85 MB each) under
+`/opt/glibc-python/<minor>`, linked as `python<minor>` on `PATH`. Alpine's own
+`python3` (3.14 today, musl) stays as it is. The installed patch release is the
+newest one the image's uv knows, because uv carries its download list in its
+binary: a `rebuild --refresh` does not move it, while a `--no-cache` rebuild
+with a newer uv in the image can. The install path is patch-free, so a project's
+`.venv` stays valid across a patch bump.
+
+uv prefers its own managed Pythons by default, and a musl one left in the
+mirrored home would win and refuse manylinux wheels. uv also ignores glibc
+Pythons stored as managed installs on a musl host, so `PATH` is the only
+channel. The controller therefore adds `UV_PYTHON_PREFERENCE=system` to the
+container's environment only when the list is set (the image itself never
+carries it), making a listed version uv's first choice for every request it
+satisfies, unpinned projects and `uvx` included. A project that wants uv's own
+Python passes `--managed-python`. No Python download is needed: `uv sync` in a
+project pinned to a listed version finds it on `PATH`. For example, with
+`GLIBC_PYTHON_VERSIONS=3.13` in `config/.env`, run
+`harness-docker-ctrl rebuild`, then `uv sync` in the project.
+
+Known limits:
+
+- A dependency with no manylinux wheel is compiled from source by Alpine's
+  gcc, links against musl, and loads musl into the glibc Python process. A
+  simple extension can appear to work, because glibc's symbols resolve first,
+  but anything that depends on musl's own state (memory it allocated, its
+  stdio, its thread-local data) can crash, so treat such a build as
+  unsupported. Use `--managed-python` for that project, or a wheel.
+- A wheel that needs a shared library outside the four copied packages (libc,
+  libgcc_s, libstdc++, zlib) picks up Alpine's musl copy from `/usr/lib` and
+  fails to load.
+- `gcompat` or `libc6-compat` in `EXTRA_PACKAGES` installs the same loader path,
+  so the build refuses that combination.
+- glibc's iconv charset modules are not copied: `iconv` from C code works only
+  for the charsets glibc has built in (UTF-8, ASCII, Latin-1 and the like).
+  Python's own codecs are unaffected.
+- The glibc runtime comes from the `debian:trixie-slim` image the build pulls
+  and is not touched by `apk upgrade`: it is refreshed when that stage rebuilds
+  (`rebuild --no-cache` after Debian publishes a fix).
 
 ## Compose configuration
 

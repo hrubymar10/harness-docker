@@ -5,7 +5,9 @@ Mistral Vibe is installed as the `mistral-vibe` Python tool. Set the
 the newest release that ships a wheel installable on the image's musl-based
 Alpine base. Releases published only as glibc wheels or source are skipped,
 because the Vibe build stage has no Rust toolchain, whatever `RUST_TOOLCHAIN`
-is set to; a pinned version must therefore have a compatible wheel. The image
+is set to; a pinned version must therefore have a compatible wheel.
+`GLIBC_PYTHON_VERSIONS` does not change this, because Vibe is installed in its
+own build stage with the image's musl Python. The image
 supplies `vibe-session` and `vibe-notifier` integration commands. The image
 sets `VIBE_ENABLE_SYSTEM_TRUST_STORE=true`, so Vibe verifies TLS against the
 image's OS trust store, which every rebuild upgrades, instead of the certifi

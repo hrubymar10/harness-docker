@@ -170,6 +170,52 @@ RUN set -e; \
       node -e 'require("/out/usr/local/lib/node_modules/puppeteer-core"); console.log("puppeteer-core ok")'; \
     fi
 
+# The glibc Python stage. Some Python projects depend on packages that publish
+# only manylinux (glibc) wheels, which uv refuses on this musl image. With
+# GLIBC_PYTHON_VERSIONS set, the image carries Debian's glibc runtime in the
+# multiarch directory Alpine leaves unused, with the loader at the path glibc
+# binaries expect, plus one python-build-standalone CPython per listed minor
+# version, the build uv itself downloads on a glibc host, exposed on PATH as
+# python3.X. gcompat is not an alternative: uv classifies its interpreter as
+# plain linux and still refuses manylinux wheels. The patch release is the
+# newest one this image's uv knows, since uv carries its download list inside
+# its binary; the patch-free install path keeps a project's .venv valid across
+# a patch bump. glibc's iconv charset modules (gconv, about 20 MB) are left
+# out: Python carries its own codecs. The runtime copy sits above the version
+# argument so that changing the list reuses it. See docs/setup.md for the
+# known limits.
+FROM debian:trixie-slim AS install-glibc-python
+COPY --from=base /usr/local/bin/uv /usr/local/bin/uv
+RUN set -eu; \
+    case "$(uname -m)" in \
+      aarch64) triplet=aarch64-linux-gnu; loader=/lib/ld-linux-aarch64.so.1 ;; \
+      x86_64) triplet=x86_64-linux-gnu; loader=/lib64/ld-linux-x86-64.so.2 ;; \
+      *) echo "glibc Python: unsupported architecture $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    mkdir /glibc-runtime; \
+    dpkg -L libc6 libgcc-s1 libstdc++6 zlib1g | grep "^/usr/lib/$triplet/" | grep -v "^/usr/lib/$triplet/gconv" | while read -r file; do \
+      if [ -d "$file" ] && [ ! -L "$file" ]; then continue; fi; \
+      cp -a --parents "$file" /glibc-runtime/; \
+    done; \
+    test -e "/glibc-runtime/usr/lib/$triplet/${loader##*/}"; \
+    mkdir -p "/glibc-runtime${loader%/*}"; \
+    ln -s "/usr/lib/$triplet/${loader##*/}" "/glibc-runtime$loader"
+ARG GLIBC_PYTHON_VERSIONS=""
+RUN set -eu; \
+    mkdir -p /out; \
+    if [ -n "$GLIBC_PYTHON_VERSIONS" ]; then \
+      cp -a /glibc-runtime/. /out/; \
+      mkdir -p /out/opt/glibc-python /out/usr/local/bin; \
+      for version in $GLIBC_PYTHON_VERSIONS; do \
+        uv python install --no-cache --no-bin --install-dir /tmp/uv-python "$version"; \
+        installed=$(find /tmp/uv-python -mindepth 1 -maxdepth 1 -type d -name "cpython-$version.*-linux-*-gnu"); \
+        test -n "$installed"; \
+        test "$(printf '%s\n' "$installed" | wc -l)" -eq 1; \
+        mv "$installed" "/out/opt/glibc-python/$version"; \
+        ln -s "/opt/glibc-python/$version/bin/python$version" "/out/usr/local/bin/python$version"; \
+      done; \
+    fi
+
 # ── Harness installs ─────────────────────────────────────────────
 # Each harness installs in its own stage, keyed by its own <NAME>_REFRESH arg.
 # The launcher sets that arg to the harness's latest upstream version (or, when
@@ -294,6 +340,10 @@ COPY --from=install-codex /opt/harness-prefix/codex/ /usr/local/
 COPY --from=install-vibe /opt/uv-tools/ /opt/uv-tools/
 COPY --from=install-vibe /opt/harness-prefix/vibe/bin/ /usr/local/bin/
 COPY --from=install-claude --chown=${HOST_UID}:${HOST_UID} ${HOST_HOME}/.local/ ${HOST_HOME}/.local/
+# Empty when GLIBC_PYTHON_VERSIONS is unset. The variable that makes uv prefer
+# these interpreters comes from the controller's compose override, like the
+# browser driver variables, so the image carries none of it with the list off.
+COPY --from=install-glibc-python /out/ /
 ENV OPENCODE_DISABLE_AUTOUPDATE=1
 ENV UV_TOOL_DIR=/opt/uv-tools
 ENV UV_TOOL_BIN_DIR=/usr/local/bin
@@ -309,6 +359,14 @@ ARG VIBE_VERSION=""
 # invalidates them; later layers are small.
 ARG HARNESS_REFRESH=""
 RUN apk upgrade --no-cache
+
+# Each glibc Python must load the copied runtime rather than Alpine's musl
+# libraries of the same names, resolve names and find the OS trust store. The
+# check runs after the upgrade, which could otherwise change what it verified.
+ARG GLIBC_PYTHON_VERSIONS=""
+RUN --mount=type=bind,source=scripts/glibc-python-check.py,target=/tmp/glibc-python-check.py \
+    set -eu; \
+    for version in $GLIBC_PYTHON_VERSIONS; do "python$version" /tmp/glibc-python-check.py; done
 
 # vibe.latest is recorded only for unpinned builds: there, resolving an older
 # release shows the newer one is not installable on this image.
