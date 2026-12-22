@@ -10,8 +10,8 @@ stdin/stdout stream-safe. Arguments after the launcher are forwarded to the
 harness, and session PID bookkeeping is removed on normal exit or signals.
 The session wrapper sets umask 022, so files a session creates are not group-
 or world-writable; `docker exec` itself would start the session with 000.
-`harness-docker-ctrl shell` and `exec` do not go through the wrapper and keep
-Docker's 000.
+`harness-docker-ctrl shell` does not go through the wrapper and keeps Docker's
+000.
 
 Each launcher prepends a built-in permission flag (see the harness guides).
 Set `<HARNESS>_LAUNCH_FLAGS`, for example `CLAUDE_LAUNCH_FLAGS`, in the host
