@@ -359,7 +359,8 @@ does not apply.
 - The shims directory is on `PATH` after `~/.local/bin` and `custom-bin` and
   ahead of the image's tools. Inside a project that pins a tool, its shim runs
   the pinned version once installed; elsewhere it runs the next tool of that
-  name on `PATH`, so the image's Terraform and Terragrunt stay the default.
+  name on `PATH`, so the image's Terraform and Terragrunt stay the default, and
+  a tool the image lacks reports that no version is set.
 - mise refuses a project's configuration until it is trusted, because the file
   can set environment variables and define tasks that run code. The image
   trusts nothing: run `mise trust` in the checkout, which records it until the
