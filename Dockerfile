@@ -362,7 +362,12 @@ ENV OPENCODE_DISABLE_AUTOUPDATE=1
 ENV UV_TOOL_DIR=/opt/uv-tools
 ENV UV_TOOL_BIN_DIR=/usr/local/bin
 ENV VIBE_ENABLE_SYSTEM_TRUST_STORE=true
+# The image pins Claude Code; a rebuild updates it. DISABLE_AUTOUPDATER also
+# stops Claude Code's background plugin update, so marketplaces that opt into
+# auto-update would otherwise stay at the version installed last;
+# FORCE_AUTOUPDATE_PLUGINS keeps that plugin update on.
 ENV DISABLE_AUTOUPDATER=1
+ENV FORCE_AUTOUPDATE_PLUGINS=1
 ARG VIBE_VERSION=""
 
 # ── Alpine package updates ──────────────────────────────────────
