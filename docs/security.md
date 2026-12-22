@@ -92,6 +92,14 @@ user's temporary files to sandbox processes.
   python-build-standalone CPython builds uv downloads. The glibc runtime is not
   upgraded by `apk upgrade`, only when its stage rebuilds. The glibc Pythons
   verify TLS against the image's OS trust store, which every rebuild upgrades.
+- `MISE_TRUSTED_CONFIG_PATHS` makes mise accept every configuration below the
+  listed directories without `mise trust`. Such a configuration can set
+  environment variables and define tasks that run code when a session runs
+  `mise run` or a shim, so a checkout cloned there is trusted as soon as it
+  lands. The default is empty, and the image trusts nothing.
+- mise downloads the tools a project pins from their upstream release sources
+  at run time. It verifies the checksums its backends know, but those downloads
+  are not reviewed image inputs.
 - With the browser toolchain on, Chromium in the sandbox must run with
   `--no-sandbox`: Docker's default seccomp profile blocks the unprivileged
   namespace calls Chromium's internal sandbox needs, and its SUID helper cannot

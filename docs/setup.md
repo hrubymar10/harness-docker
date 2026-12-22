@@ -58,7 +58,9 @@ container-wide XDG environment; only customized XDG variables are forwarded.
 ## Building the image
 
 The Alpine-based image installs Docker tooling, Git, GitHub and GitLab CLIs,
-AWS CLI, Node.js tooling, Python tooling, debuggers, language servers, the
+AWS CLI, Node.js tooling, Python tooling, debuggers, language servers,
+`rsync`, `column`, time zone data, `kcat` (Kafka client), `protoc` with the
+protobuf well-known type definitions, `mise` (see [mise](#mise)), the
 optional Go and Rust toolchains (see
 [Language toolchains](#language-toolchains)), the optional browser/E2E toolchain
 (see [Browser / E2E toolchain](#browser--e2e-toolchain)), the optional glibc
@@ -339,6 +341,32 @@ Known limits:
 - The glibc runtime comes from the `debian:trixie-slim` image the build pulls
   and is not touched by `apk upgrade`: it is refreshed when that stage rebuilds
   (`rebuild --no-cache` after Debian publishes a fix).
+
+### mise
+
+[mise](https://mise.jdx.dev) installs the tool versions a project pins in its
+`mise.toml`, `.mise.toml` or `.tool-versions`; the image adds no such tools of
+its own beyond the ones listed above. It comes from Alpine's package, so its
+version follows the base repositories and `apk upgrade`, and `mise self-update`
+does not apply.
+
+- Installs live in `$HOME/.local/share/mise` (`MISE_DATA_DIR`), with the cache
+  and trust records under `$HOME/.cache/mise` and `$HOME/.local/state/mise`.
+  None of these is mounted: they sit in the container's writable layer, so the
+  sessions of one generation share them, and a rebuild or new generation starts
+  empty. The next `mise install` or `mise run` in a project downloads its tools
+  again.
+- The shims directory is on `PATH` after `~/.local/bin` and `custom-bin` and
+  ahead of the image's tools. Inside a project that pins a tool, its shim runs
+  the pinned version once installed; elsewhere it runs the next tool of that
+  name on `PATH`, so the image's Terraform and Terragrunt stay the default.
+- mise refuses a project's configuration until it is trusted, because the file
+  can set environment variables and define tasks that run code. The image
+  trusts nothing: run `mise trust` in the checkout, which records it until the
+  next rebuild, or set `MISE_TRUSTED_CONFIG_PATHS` in `config/.env` to a
+  colon-separated list of directories whose configurations are trusted, for
+  example the directory that holds your own repositories. Keep that list to
+  checkouts you would run anyway.
 
 ## Compose configuration
 

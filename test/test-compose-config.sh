@@ -26,5 +26,10 @@ for files in '-f docker-compose.yml' '-f docker-compose.yml -f config/docker-com
   # never as build arguments or image-level environment entries.
   if grep -Eq 'PUPPETEER|PLAYWRIGHT' "$TMP/out"; then exit 1; fi
   if grep -Fq 'UV_PYTHON_PREFERENCE' "$TMP/out"; then exit 1; fi
+  grep -q '^      MISE_TRUSTED_CONFIG_PATHS: ""$' "$TMP/out"
+  env -i "${common[@]}" MISE_TRUSTED_CONFIG_PATHS="$home/src:$home/work" docker compose --env-file /dev/null "${compose_files[@]}" config > "$TMP/trusted"
+  grep -Fxq "      MISE_TRUSTED_CONFIG_PATHS: $home/src:$home/work" "$TMP/trusted"
 done
+# The image itself trusts no mise config.
+if grep -Fq 'MISE_TRUSTED_CONFIG_PATHS' Dockerfile; then exit 1; fi
 echo 'compose config: ok'

@@ -9,12 +9,17 @@ RUN apk add --no-cache \
     ca-certificates \
     curl \
     jq \
+    kcat \
+    mise \
+    protobuf-dev \
     ripgrep \
+    rsync \
     fd \
     gnupg \
     openssh-client \
     poppler-utils \
     procps \
+    protoc \
     sudo \
     g++ \
     build-base \
@@ -30,6 +35,8 @@ RUN apk add --no-cache \
     yash \
     zsh \
     unzip \
+    tzdata \
+    util-linux-misc \
     github-cli \
     glab \
     shadow \
@@ -91,7 +98,14 @@ RUN if [ -n "$EXTRA_NPM_PACKAGES" ]; then \
     fi
 
 ENV NODE_PATH=/usr/local/lib/node_modules
-ENV PATH="${HOST_HOME}/.local/bin:/usr/local/custom-bin:${PATH}"
+# mise installs the tool versions a project pins into the container's writable
+# layer, so a rebuild drops them and the next `mise install` fetches them again.
+# The fixed data directory keeps the shims at the path PATH names even when a
+# customized XDG_DATA_HOME is forwarded. Outside a project that pins a tool, a
+# shim runs the next one on PATH, so the image's own terraform and terragrunt
+# stay the default.
+ENV MISE_DATA_DIR="${HOST_HOME}/.local/share/mise"
+ENV PATH="${HOST_HOME}/.local/bin:/usr/local/custom-bin:${MISE_DATA_DIR}/shims:${PATH}"
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false
 
 # ── Language toolchains ──────────────────────────────────────────

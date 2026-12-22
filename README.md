@@ -68,7 +68,10 @@ while it is on. See
 glibc Python toolchain is switched by `GLIBC_PYTHON_VERSIONS` (space-separated
 Python minor versions; default empty = off), which installs glibc CPython builds
 plus the glibc runtime so uv can install manylinux-only wheels; see
-[Glibc Python](docs/setup.md#glibc-python).
+[Glibc Python](docs/setup.md#glibc-python). `mise` installs the tool versions a
+project pins; its installs last until the next rebuild, and project
+configurations are trusted only through `mise trust` or
+`MISE_TRUSTED_CONFIG_PATHS`; see [mise](docs/setup.md#mise).
 
 ## Documentation
 
