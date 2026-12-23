@@ -359,6 +359,8 @@ if grep -E 'cargo install[^#]*(cargo-audit|cargo-deny)' "$ROOT/Dockerfile" >/dev
 grep -Fq 'FROM cgr.dev/chainguard/wolfi-base@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc AS base' "$ROOT/Dockerfile"
 if grep -Fq 'wolfi-base:latest' "$ROOT/Dockerfile"; then echo 'base image must stay digest-pinned' >&2; exit 1; fi
 grep -Fq 'RUN docker compose version && docker buildx version' "$ROOT/Dockerfile"
+grep -Fq 'RUN for c in git make bash curl jq rg fd gpg gpg2 gpg-agent gpgconf ssh ssh-add ssh-agent scp sftp ssh-keygen ssh-keyscan pdftotext ps sudo gcc g++ cc file dash elvish fish nu zsh unzip gh glab useradd node npm docker gosu python3 pip3 socat aws; do command -v "$c" >/dev/null || { echo "missing $c"; exit 1; }; done' "$ROOT/Dockerfile"
+grep -Fq 'RUN test -f /usr/share/zoneinfo/Europe/Prague' "$ROOT/Dockerfile"
 grep -Fq 'test "$(npm root -g)" = /usr/local/lib/node_modules' "$ROOT/Dockerfile"
 grep -Fq "node -e 'require(\"typescript\")'" "$ROOT/Dockerfile"
 grep -Fq 'FROM base AS install-shellcheck' "$ROOT/Dockerfile"

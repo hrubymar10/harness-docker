@@ -17,6 +17,19 @@ commands use Wolfi package names. Common differences from Alpine:
 | `aws-cli` | `aws-cli-2` |
 | `docker-cli-compose` | `docker-compose` |
 | `nodejs` | `nodejs-24` (LTS) |
+| `gnupg` | `gpg`, `gpg-agent` (with `gnupg-gpgconf`) |
+| `ssh-keygen` (from `openssh-client`) | `openssh-keygen` |
+| `ssh-keyscan` (from `openssh-client`) | `openssh-keyscan` |
+
+On Wolfi `gnupg` is an empty meta package; `gpg` and `gpg-agent` provide the
+signing commands and pull in `gnupg-gpgconf`. `openssh-client` does not contain
+`ssh-keygen` or `ssh-keyscan`, so those commands come from `openssh-keygen` and
+`openssh-keyscan`. `dirmngr` is not installed by default; add `gnupg-dirmngr`
+to `EXTRA_PACKAGES` if you need keyserver or WKD lookups.
+
+Wolfi does not pull `tzdata` in transitively; the image installs it explicitly
+so `/usr/share/zoneinfo` and Python `zoneinfo` lookups such as `Europe/Prague`
+work.
 
 Wolfi has no `shellcheck` or `cargo-deny` packages; the image already provides
 `shellcheck` from a pinned upstream release and `cargo-deny` with the Rust
