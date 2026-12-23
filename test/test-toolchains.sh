@@ -160,7 +160,7 @@ grep -Fq 'Rust    mode=yes  version=unresolved' <<< "$out"
 grep -Fq 'Go      mode=auto version=not installed' <<< "$out"
 grep -Fq 'Browser mode=no   version=not installed' <<< "$out"
 grep -Fq 'Slack   mode=auto version=not installed' <<< "$out"
-grep -Fqv 'config=' <<< "$out"
+if grep -Fq 'config=' <<< "$out"; then echo 'a Slack tool that is off named a config mount' >&2; exit 1; fi
 grep -Fq 'Toolchains (configured):' <<< "$out"
 
 # A failed latest lookup: Go keeps its fallback, Rust has none.

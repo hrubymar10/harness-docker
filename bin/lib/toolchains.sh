@@ -191,9 +191,10 @@ toolchain_status_line() {
   printf '%-7s mode=%-4s version=%s\n' "$label" "$mode" "${version:-${note:-not installed}}"
 }
 
-# The Slack CLI mount line, or empty when the tool is off or the mount was
-# skipped: names the host directory the build exposes read-write, so the
-# summary makes it plain that live Slack credentials become visible.
+# The Slack CLI mount line, or empty only when the tool is off: names the host
+# directory the build exposes read-write, so the summary makes it plain that
+# live Slack credentials become visible. A directory that cannot be created is
+# skipped as a mount, and the note then says (mount skipped) instead.
 toolchain_slackcli_mount_note() {
   [[ -n "${SLACKCLI_VERSION:-}" ]] || return 0
   local dir="$HOST_HOME/.config/slackcli"
