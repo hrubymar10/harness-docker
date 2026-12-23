@@ -100,6 +100,9 @@ RUN npm install -g typescript typescript-language-server pyright \
     && find /usr/local/lib/node_modules -type f -name '*.map' -delete
 
 # ── Extra user-specified npm packages (no Dockerfile edit needed) ──
+# Wolfi's npm installs global packages under /usr/local/lib/node_modules; the
+# NODE_PATH below lets scripts require them (including EXTRA_NPM_PACKAGES) from
+# outside a project.
 ARG EXTRA_NPM_PACKAGES=""
 RUN if [ -n "$EXTRA_NPM_PACKAGES" ]; then \
       npm install -g $EXTRA_NPM_PACKAGES && rm -rf /root/.npm \
@@ -107,6 +110,8 @@ RUN if [ -n "$EXTRA_NPM_PACKAGES" ]; then \
     fi
 
 ENV NODE_PATH=/usr/local/lib/node_modules
+RUN test "$(npm root -g)" = /usr/local/lib/node_modules \
+    && cd /tmp && node -e 'require("typescript")'
 ENV PATH="${HOST_HOME}/.local/bin:/usr/local/custom-bin:${PATH}"
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false
 

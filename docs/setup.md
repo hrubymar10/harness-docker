@@ -81,7 +81,8 @@ script to work needs its name allowed in the image build too. A future
 `EXTRA_NPM_ALLOWED_SCRIPTS` build argument could expose that without editing
 the Dockerfile; it is not implemented yet. Packages that work without
 postinstall scripts, including `puppeteer-core` and `playwright-core`, install
-unchanged.
+unchanged. Global npm packages resolve from any directory through `NODE_PATH`,
+which points at `/usr/local/lib/node_modules` where Wolfi's npm installs them.
 
 ### Language toolchains
 
