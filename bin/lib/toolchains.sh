@@ -13,9 +13,15 @@ TOOLCHAIN_GO_FALLBACK=go1.26.0
 TOOLCHAIN_GO_RE='^go[0-9]+\.[0-9]+(\.[0-9]+)?((rc|beta)[0-9]+)?$'
 
 # Stable Go release from the Go project, e.g. go1.26.1; empty when unreachable.
+# The first line is cut without a pipe: under bash 5.3 on this class of host,
+# `$(curl … | head -n 1)` intermittently returns nothing (a head that exits
+# before curl's write makes pipefail fail the substitution), which would
+# silently fall back to TOOLCHAIN_GO_FALLBACK. Reading the whole short body and
+# dropping the second line here is race-free.
 toolchain_latest_go() {
   local out
-  out=$(curl -fsS --max-time 10 'https://go.dev/VERSION?m=text' 2>/dev/null | head -n 1) || out=""
+  out=$(curl -fsS --max-time 10 'https://go.dev/VERSION?m=text' 2>/dev/null) || out=""
+  out=${out%%$'\n'*}
   [[ "$out" =~ $TOOLCHAIN_GO_RE ]] || out=""
   printf '%s' "$out"
 }
