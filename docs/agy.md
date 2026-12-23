@@ -25,7 +25,8 @@ directory. Authenticate once on the host:
 
 - `agy login` opens a browser; `agy login --no-browser` prints a sign-in URL and
   accepts the authorization code on the terminal, which works over SSH; and
-- `agy login --status --no-browser` exits 0 when signed in and 1 otherwise.
+- `agy login --status` exits 0 when signed in and 1 otherwise (`--no-browser`
+  cannot be combined with `--status`).
 
 Alternatively set `GEMINI_API_KEY` in `config/.env` (it is passed to the
 container) and set `"modelProvider": "gemini"` in
