@@ -171,7 +171,35 @@ incremental compilation artifacts: with incremental builds on, the recompiles
 they trigger bypass the shared cache and are as slow as without it, so the
 setting trades slower edits inside one crate for a cache that serves every
 build — one that saves each worktree or worker from recompiling the same
-dependencies into its own `target/`. The wrapper is set whenever
+dependencies into its own `target/`. The bind-mounted checkout can also share a
+project's `target/` with the host. The paths match because host paths are
+mirrored, but host and container builds can still differ: on Linux the two
+rustc builds need not be identical and the host glibc can differ from the
+image's, while on macOS the host targets Darwin and the container targets
+Linux, so without `--target` both write to the same `target/debug/<name>`.
+Sharing one `target/` across them can mix incompatible artifacts and trigger
+rebuilds; when cargo runs with `SCCACHE=no`, `CARGO_INCREMENTAL=0` is not set,
+so the incremental cache is shared too and alternating builds can invalidate
+it. To keep container build artifacts separate, add a fixed `environment:`
+entry to `config/docker-compose.local.yml`:
+
+```yaml
+services:
+  harness:
+    environment:
+      CARGO_TARGET_DIR: /tmp/cargo-target
+```
+
+That reaches every harness session, including sessions started through
+`docker exec`, unlike an export in one shell. It is one fixed value for the
+shared container, so it cannot give each project its own subdirectory. A
+single shared `CARGO_TARGET_DIR` has tradeoffs: concurrent builds in the
+container lock it, worktrees overwrite each other's outputs, and scripts or
+hooks that expect `./target/...` break. For a per-project directory, set
+`CARGO_TARGET_DIR` per session or per project instead — for example, `export`
+it in that project's shell or configure `[build] target-dir` in the project's
+`.cargo/config.toml` — and keep in mind that `/tmp/...` inside the container
+is lost when a rebuild replaces the generation. The wrapper is set whenever
 Rust is on and `SCCACHE` is not `no`; the injected `RUSTC_WRAPPER` overrides
 a project's `[build] rustc-wrapper` in `.cargo/config.toml`, and `SCCACHE=no`
 is the way to keep that project setting effective.
