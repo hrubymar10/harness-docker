@@ -4,7 +4,15 @@ exec </dev/null
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP=$(mktemp -d); source "$ROOT/test/fixture-root.sh"; make_fixture_root
 POINTER="$ROOT/config/.current-generation"
-restore() { rm -rf "$TMP"; }
+restore() {
+  local i
+  pkill -KILL -f "$TMP/" 2>/dev/null || true
+  for ((i = 0; i < 50; i++)); do
+    pgrep -f "$TMP/" >/dev/null 2>&1 || break
+    sleep 0.05
+  done
+  rm -rf "$TMP"
+}
 trap restore EXIT
 mkdir -p "$TMP/bin"
 for harness in codex pi vibe opencode; do
