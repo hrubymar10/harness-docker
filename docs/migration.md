@@ -68,7 +68,10 @@ so compiled wheels match glibc
 reinstall `node_modules` when it contains native addons or musl-specific optional
 packages such as `esbuild` (`rm -rf node_modules && npm install`), and remove Rust
 `target/` directories because the target triple changed and the old outputs are
-dead weight (`rm -rf target && cargo build`).
+dead weight (`rm -rf target && cargo build`). A `slackcli` binary copied into
+`config/custom-bin` was musl-linked and no longer runs on the Wolfi/glibc image:
+delete it and enable the built-in tool instead with `SLACKCLI_TOOL=yes` in
+`config/.env`.
 
 ## 1. Stop and back up
 

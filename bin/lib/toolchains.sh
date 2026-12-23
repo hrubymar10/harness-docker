@@ -1,13 +1,24 @@
 # shellcheck shell=bash
 
 # Language toolchains that the image can include (Go, Rust) plus the browser/E2E
-# toolchain. Go and Rust are switched by <NAME>_TOOLCHAIN=yes|auto|no (default
-# auto) and resolved on the host before the build into a <NAME>_VERSION build
-# argument; an empty version means the toolchain is not installed and the image
-# gets stub commands instead. The browser toolchain has no version and no host
-# tool to mirror, so it is switched by E2E_BROWSER_TOOLCHAIN=yes|no (default no).
+# toolchain and the Slack CLI tool. Go and Rust are switched by
+# <NAME>_TOOLCHAIN=yes|auto|no (default auto) and resolved on the host before
+# the build into a <NAME>_VERSION build argument; an empty version means the
+# toolchain is not installed and the image gets stub commands instead. The
+# browser toolchain has no version and no host tool to mirror, so it is
+# switched by E2E_BROWSER_TOOLCHAIN=yes|no (default no). The Slack CLI tool is
+# switched by SLACKCLI_TOOL=yes|auto|no (default auto) and resolved into a
+# SLACKCLI_VERSION build argument the same way: an empty version installs
+# nothing, and a set one installs the pinned release from the Dockerfile (the
+# image never runs a host slackcli binary; see toolchain_host_slackcli).
 # Sourced by harness-docker-ctrl, which runs under macOS bash 3.2: no
 # associative arrays, no case modification, no letter ranges.
+
+# The Slack CLI release the image installs when the tool is on. The matching
+# per-architecture SHA-256 hashes live in the Dockerfile next to the download,
+# so a version bump moves both in one commit; a mismatch fails the build at the
+# checksum check.
+TOOLCHAIN_SLACKCLI_VERSION=0.21.1
 
 TOOLCHAIN_GO_FALLBACK=go1.26.0
 TOOLCHAIN_GO_RE='^go[0-9]+\.[0-9]+(\.[0-9]+)?((rc|beta)[0-9]+)?$'
@@ -62,6 +73,18 @@ toolchain_host_rust() {
   if [[ "$out" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then printf '%s' "$out"
   elif [[ "$out" =~ ^[0-9]+\.[0-9]+\.[0-9]+- ]]; then printf prerelease
   fi
+}
+
+# Whether the host wants the Slack CLI: a slackcli in PATH (whose macOS binary
+# the image cannot run), or a real state directory at the path the tool mounts
+# (${HOST_HOME:-$HOME}/.config/slackcli). The directory alone is not enough: a
+# `yes` run that found no config creates an empty one, and an empty directory
+# means no Slack workspace was ever set up, so a later `auto` would stay on for
+# good without a real config. workspaces.json is the file slackcli writes for
+# every signed-in workspace.
+toolchain_host_slackcli() {
+  command -v slackcli >/dev/null 2>&1 && return 0
+  [[ -s "${HOST_HOME:-${HOME:-}}/.config/slackcli/workspaces.json" ]]
 }
 
 # Set TOOLCHAIN_RESULT to the version to install, or "" for not installed, and
@@ -136,6 +159,22 @@ resolve_toolchains() {
       if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then die "E2E_BROWSER_TOOLCHAIN must be yes or no (got '$E2E_BROWSER_TOOLCHAIN')"; fi
       BROWSER_NOTE="invalid mode" ;;
   esac
+  # The Slack CLI tool resolves like the language toolchains, but there is no
+  # host version to mirror: the image installs a pinned upstream release, so
+  # the resolved version is only that pin (on) or empty (off). auto reads the
+  # host only, never the network, so non-build commands resolve it too.
+  SLACKCLI_NOTE=""
+  SLACKCLI_TOOL="${SLACKCLI_TOOL:-auto}"
+  case "$SLACKCLI_TOOL" in
+    yes) SLACKCLI_VERSION="$TOOLCHAIN_SLACKCLI_VERSION" ;;
+    no) SLACKCLI_VERSION="" ;;
+    auto)
+      if toolchain_host_slackcli; then SLACKCLI_VERSION="$TOOLCHAIN_SLACKCLI_VERSION"; else SLACKCLI_VERSION=""; fi ;;
+    *)
+      if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then die "SLACKCLI_TOOL must be yes, auto, or no (got '$SLACKCLI_TOOL')"; fi
+      SLACKCLI_VERSION=""
+      SLACKCLI_NOTE="invalid mode" ;;
+  esac
   if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then
     [[ -n "$GO_VERSION" || -z "${EXTRA_GO_PACKAGES:-}" ]] \
       || die 'EXTRA_GO_PACKAGES is set but the Go toolchain is not installed; set GO_TOOLCHAIN=yes (or have Go on the host with auto), or unset EXTRA_GO_PACKAGES'
@@ -144,6 +183,7 @@ resolve_toolchains() {
   fi
   export GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION
   export E2E_BROWSER_TOOLCHAIN BROWSER_VERSION
+  export SLACKCLI_TOOL SLACKCLI_VERSION
 }
 
 toolchain_status_line() {
@@ -151,11 +191,28 @@ toolchain_status_line() {
   printf '%-7s mode=%-4s version=%s\n' "$label" "$mode" "${version:-${note:-not installed}}"
 }
 
+# The Slack CLI mount line, or empty when the tool is off or the mount was
+# skipped: names the host directory the build exposes read-write, so the
+# summary makes it plain that live Slack credentials become visible.
+toolchain_slackcli_mount_note() {
+  [[ -n "${SLACKCLI_VERSION:-}" ]] || return 0
+  local dir="$HOST_HOME/.config/slackcli"
+  if (umask 077 && mkdir -p "$dir") 2>/dev/null; then
+    printf 'config=%s (rw)' "$dir"
+  else
+    printf 'config=%s (mount skipped)' "$dir"
+  fi
+}
+
 print_toolchain_summary() {
   echo 'Toolchains (configured):'
   toolchain_status_line Go "$GO_TOOLCHAIN" "$GO_VERSION" "${GO_NOTE:-}" | sed 's/^/  /'
   toolchain_status_line Rust "$RUST_TOOLCHAIN" "$RUST_VERSION" "${RUST_NOTE:-}" | sed 's/^/  /'
   toolchain_status_line Browser "$E2E_BROWSER_TOOLCHAIN" "${BROWSER_VERSION:-}" "${BROWSER_NOTE:-}" | sed 's/^/  /'
+  toolchain_status_line Slack "$SLACKCLI_TOOL" "${SLACKCLI_VERSION:-}" "${SLACKCLI_NOTE:-}" | sed 's/^/  /'
+  local slackcli_mount
+  slackcli_mount=$(toolchain_slackcli_mount_note)
+  [[ -z "$slackcli_mount" ]] || printf '          %s\n' "$slackcli_mount"
 }
 
 # Compose override for the toolchain caches and the browser driver variables.
@@ -170,7 +227,7 @@ print_toolchain_summary() {
 # The cargo registry/git, Go package and sccache caches are mounted read-write
 # from the host (see docs/security.md, Known limitations).
 toolchain_compose_yaml() {
-  local volumes="" env="" cargo_home dir quote sccache_dir sccache_size sccache_ok mirror_cargo
+  local volumes="" env="" cargo_home dir quote sccache_dir sccache_size sccache_ok mirror_cargo slackcli_dir
   # The browser driver variables come from here rather than the image so the
   # image never carries them set-but-empty with the toolchain off: an empty
   # PUPPETEER_EXECUTABLE_PATH would still override a project's .puppeteerrc.
@@ -246,6 +303,18 @@ toolchain_compose_yaml() {
         env+=$'\n      CARGO_HOME: '"'${cargo_home//$quote/$quote$quote}'"
         env+=$'\n      PATH: '"'$HOST_HOME/.local/bin:/usr/local/custom-bin:/usr/local/go/bin:/usr/local/cargo/bin:${cargo_home//$quote/$quote$quote}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'"
       fi
+    fi
+  fi
+  # The Slack CLI state directory is mounted read-write from the host at the
+  # same path when the tool is on (see docs/security.md: it holds live Slack
+  # credentials). Like the toolchain caches, a directory that cannot be created
+  # is skipped with a warning; an existing directory keeps its permissions.
+  if [[ -n "${SLACKCLI_VERSION:-}" ]]; then
+    slackcli_dir="$HOST_HOME/.config/slackcli"
+    if (umask 077 && mkdir -p "$slackcli_dir") 2>/dev/null; then
+      volumes+=$'\n      - '"$slackcli_dir:$slackcli_dir"
+    else
+      echo "Warning: could not create Slack CLI state directory $slackcli_dir; skipping mount." >&2
     fi
   fi
   [[ -n "$volumes$env" ]] || return 0

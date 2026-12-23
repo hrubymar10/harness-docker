@@ -82,6 +82,10 @@ user's temporary files to sandbox processes.
 - Docker inspection and logs can reveal sibling-container metadata and output.
 - Harness state directories are read-write and may contain authentication or
   session data.
+- With the Slack CLI tool on, the host's `~/.config/slackcli` directory is
+  mounted read-write and holds live Slack credentials (`workspaces.json`,
+  `browser-profile/`), so sandbox processes can read and use them. That
+  exposure is the point of the tool; `SLACKCLI_TOOL=no` turns it off.
 - Network egress is unrestricted.
 - With Rust on, the host's cargo `registry/` and `git/` directories are created
   if missing and mounted read-write, like `GOPATH/pkg`, and so enter the derived

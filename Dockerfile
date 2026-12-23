@@ -266,6 +266,36 @@ RUN set -eu; \
       rm -rf "$archive" "/tmp/${dir}"; \
     fi
 
+# The Slack CLI tool stage. The official release is a Linux glibc build, so a
+# host slackcli (macOS or musl) cannot stand in for it; the image instead
+# downloads the release for the image architecture from the pinned version and
+# checks it against the per-architecture SHA-256 from that release's
+# checksums.txt, like shellcheck and cargo-deny. The stage leaves /out empty
+# when the tool is off: unlike the language toolchains there is no stub,
+# because nothing shadows a host slackcli and its absence is not an error the
+# user must fix. An upgrade is one commit: the version lives in
+# TOOLCHAIN_SLACKCLI_VERSION in bin/lib/toolchains.sh, and the two hashes here
+# must match that release's checksums.txt; test/test-toolchains.sh asserts both
+# pins. The resolved version arrives as the SLACKCLI_VERSION build arg.
+FROM base AS install-slackcli
+ARG SLACKCLI_VERSION=""
+RUN set -eu; \
+    mkdir -p /out/usr/local/bin; \
+    if [ -n "$SLACKCLI_VERSION" ]; then \
+      case "$(uname -m)" in \
+        x86_64) name=slackcli-linux; sha=1fce767ed70021732c7384cba85995850a076d7b09b8597b9cee553107e82b25 ;; \
+        aarch64) name=slackcli-linux-arm64; sha=b0561a36b1e1a76e0f2b709bc21ca86f9ad82ebb5f033986fa85816fb9973f03 ;; \
+        *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+      esac; \
+      binary="/tmp/${name}"; \
+      curl -fsSL -o "$binary" \
+        "https://github.com/shaharia-lab/slackcli/releases/download/v${SLACKCLI_VERSION}/${name}"; \
+      printf '%s  %s\n' "$sha" "$binary" | sha256sum -c -; \
+      install -m 0755 "$binary" /out/usr/local/bin/slackcli; \
+      rm -f "$binary"; \
+      /out/usr/local/bin/slackcli --version; \
+    fi
+
 # ── Harness installs ─────────────────────────────────────────────
 # Each harness installs in its own stage, keyed by its own <NAME>_REFRESH arg.
 # The launcher sets that arg to the harness's latest upstream version (or, when
@@ -380,6 +410,7 @@ COPY --from=install-go /out/ /
 COPY --from=install-rust /out/ /
 COPY --from=install-shellcheck /out/ /
 COPY --from=install-cargo-deny /out/ /
+COPY --from=install-slackcli /out/ /
 # The global puppeteer-core lands in /out/usr/local/lib/node_modules; COPY of a
 # directory merges, so the global modules from `base` (typescript, pyright and
 # any EXTRA_NPM_PACKAGES) are preserved, not replaced.

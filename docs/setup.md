@@ -61,9 +61,10 @@ The Wolfi-based image installs Docker tooling, Git, GitHub and GitLab CLIs,
 AWS CLI, Node.js 24 LTS tooling, Python tooling, debuggers, language servers,
 the optional Go and Rust toolchains (see
 [Language toolchains](#language-toolchains)), the optional browser/E2E toolchain
-(see [Browser / E2E toolchain](#browser--e2e-toolchain)), and the five supported
+(see [Browser / E2E toolchain](#browser--e2e-toolchain)), the optional Slack CLI
+tool (see [Slack CLI tool](#slack-cli-tool)), and the five supported
 harnesses. Build arguments include `GO_VERSION`, `RUST_VERSION`, `CC_VERSION`, `CODEX_VERSION`, `PI_VERSION`, `VIBE_VERSION`,
-`OPENCODE_VERSION`, and extra Wolfi, npm, Go, Cargo, and Python package lists. Pinning
+`OPENCODE_VERSION`, `SLACKCLI_VERSION`, and extra Wolfi, npm, Go, Cargo, and Python package lists. Pinning
 a harness version makes builds reproducible; empty harness-version values select
 the upstream current release, except that Vibe selects the newest release
 installable on the image (see [Mistral Vibe](vibe.md)).
@@ -322,6 +323,56 @@ When the toolchain is off the image carries stub commands for `chromium` and
 and exit 1. As with the language toolchains, a stub is skipped for a command
 `EXTRA_PACKAGES` already provides, so a Chromium installed that way is left
 alone when the switch is off.
+
+### Slack CLI tool
+
+The Slack CLI (`slackcli`) is optional. It is switched in `config/.env`:
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `SLACKCLI_TOOL` | `yes`, `auto`, `no` | `auto` |
+
+Any other value stops the controller with an error. The controller resolves the
+switch on the host before the build, like the language toolchains:
+
+- `yes` always installs the tool and mounts the state directory.
+- `auto` does both when the host has `slackcli` in `PATH` or a real
+  `~/.config/slackcli` state directory (it must contain `workspaces.json`, so
+  an empty directory a previous `yes` run created does not keep `auto` on),
+  and neither otherwise.
+- `no` never installs it.
+
+There is no host version to resolve and no lookup: the image installs a pinned
+release, and the resolved `SLACKCLI_VERSION` build argument is only that pin
+(on) or empty (off). `harness-docker-ctrl status` and the build output list the
+configured mode and version (`Toolchains (configured):`) like the other
+toolchains.
+
+The image never runs the host's `slackcli` binary: the official release from
+`https://github.com/shaharia-lab/slackcli` ships Linux glibc builds, which a
+macOS or musl binary cannot stand in for. A dedicated build stage downloads the
+release for the image architecture (`slackcli-linux` on amd64,
+`slackcli-linux-arm64` on arm64), checks it against the SHA-256 hash pinned per
+architecture in the `Dockerfile` for the pinned version, installs it as
+`/usr/local/bin/slackcli`, and runs `slackcli --version` at build time, so a
+wrong or missing hash fails the build. An upgrade is a version bump together
+with the hashes from that release's `checksums.txt`, in one commit; each change
+rebuilds only the slackcli stage and the final copy. When the tool is off,
+nothing is installed and no stub is added, because nothing shadows a host
+`slackcli` and its absence is not an error the user must fix.
+
+When the tool is on, the controller mounts `~/.config/slackcli` read-write at
+the same path in the container (host path mirroring), so the container-side
+`slackcli` uses the host's workspaces and session state. A missing directory is
+created with mode `0700` before the stack starts; a directory that cannot be
+created is skipped with a warning, like an uncreatable toolchain cache. The
+mount is derived into the bind-mount allowlist like the toolchain caches, so it
+needs no extra configuration. The generated mount is part of a controller-
+produced override file that Compose reads after
+`config/docker-compose.local.yml`, so it takes precedence over your own mount
+of the same path there; to mount the directory yourself, set `SLACKCLI_TOOL=no`
+and add your mount to `docker-compose.local.yml`. See [Security](security.md)
+for what the directory exposes.
 
 ## Compose configuration
 
