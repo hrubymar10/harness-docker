@@ -60,13 +60,14 @@ export PATH="$TMP/bin:$PATH" LOG="$TMP/log" MOUNT="$TMP/work" HARNESS_DOCKER_SKI
 unset SSH_AUTH_SOCK
 # shellcheck disable=SC1091
 source "$ROOT/bin/lib/harness.sh"
-for harness in claude codex pi vibe opencode; do
+for harness in claude codex pi vibe opencode agy; do
   case "$harness" in
     claude) expected_env=CLAUDE_SESSION_ID; expected_wrapper=claude-session; expected_flags='--dangerously-skip-permissions' ;;
     codex) expected_env=CODEX_SESSION_ID; expected_wrapper=codex-session; expected_flags='--dangerously-bypass-approvals-and-sandbox --no-daemon' ;;
     pi) expected_env=PI_SESSION_ID; expected_wrapper=pi-session; expected_flags='' ;;
     vibe) expected_env=VIBE_SESSION_ID; expected_wrapper=vibe-session; expected_flags='--yolo' ;;
     opencode) expected_env=OPENCODE_SESSION_ID; expected_wrapper=opencode-session; expected_flags='--auto' ;;
+    agy) expected_env=AGY_SESSION_ID; expected_wrapper=agy-session; expected_flags='--dangerously-skip-permissions' ;;
   esac
   : > "$LOG"
   (cd "$TMP/work/project"; "$ROOT/bin/$harness-docker" --version > "$TMP/out")
@@ -77,6 +78,10 @@ for harness in claude codex pi vibe opencode; do
   if [[ "$harness" == opencode ]]; then
     [[ "${HARNESS_STATE_DIR_ENVS[*]}" == 'OPENCODE_CONFIG_DIR XDG_DATA_HOME' ]]
     [[ "${HARNESS_STATE_DIR_SUFFIXES[*]}" == ' opencode' ]]
+  fi
+  if [[ "$harness" == agy ]]; then
+    [[ "${#HARNESS_STATE_DIR_ENVS[@]}" == 0 ]]
+    grep -q -- '-e HARNESS_BINARY=/usr/local/bin/agy' "$LOG"
   fi
   [[ "$(HARNESS_DOCKER_ROOT="$ROOT" bash -c 'source "$HARNESS_DOCKER_ROOT/bin/lib/harness.sh"; harness_from_launcher "$0"' "$ROOT/bin/$harness-docker")" == "$harness" ]]
   grep -q '^harness-mock$' "$TMP/out"
@@ -426,6 +431,17 @@ out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_DOCKER_PATH_PREPEND="
 out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_DOCKER_PATH_PREPEND="$project/shims" HARNESS_DOCKER_RUN_COMMAND='printf "%s\n" "$PATH"' "$TMP/session-bin/claude-session" </dev/null)
 [[ "$out" != *SHIMMED* && "$out" == "$project/shims:"* ]]
 rm -f "$project/shims/claude" "$project/shims/sh" "$project/shims/sleep"
+# A pinned harness (the Antigravity CLI) runs by its absolute HARNESS_BINARY
+# path, so a same-named file in a user-writable PATH directory cannot shadow it.
+ln -sf "$ROOT/scripts/harness-session.sh" "$TMP/session-bin/agy-session"
+printf '#!/bin/sh\nprintf "%%s\\n" "$0"\n' > "$TMP/session-bin/agy"; chmod +x "$TMP/session-bin/agy"
+printf '#!/bin/sh\nprintf "%%s\\n" "$0"\n' > "$TMP/session-bin/agy-pinned"; chmod +x "$TMP/session-bin/agy-pinned"
+mkdir -p "$TMP/session-shadow"
+printf '#!/bin/sh\necho SHADOW\n' > "$TMP/session-shadow/agy"; chmod +x "$TMP/session-shadow/agy"
+out=$(env -i PATH="$TMP/session-shadow:/usr/bin:/bin:$TMP/session-bin" HARNESS_BINARY="$TMP/session-bin/agy-pinned" "$TMP/session-bin/agy-session" </dev/null)
+[[ "$out" == "$TMP/session-bin/agy-pinned" ]]
+out=$(env -i PATH="$TMP/session-shadow:/usr/bin:/bin:$TMP/session-bin" "$TMP/session-bin/agy-session" </dev/null)
+[[ "$out" == SHADOW ]]
 # A login shell may rebuild PATH (as /etc/profile can) and the profile script restores the prefix once.
 printf 'PATH=/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n' > "$TMP/etc-profile"
 for login in 'sh -l' 'bash -l'; do

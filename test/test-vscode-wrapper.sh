@@ -15,7 +15,7 @@ restore() {
 }
 trap restore EXIT
 mkdir -p "$TMP/bin"
-for harness in codex pi vibe opencode; do
+for harness in codex pi vibe opencode agy; do
   cp "$ROOT/bin/$harness-docker-vscode-wrapper" "$TMP/bin/"
   cat > "$TMP/bin/$harness-docker" <<'EOF'
 #!/bin/bash

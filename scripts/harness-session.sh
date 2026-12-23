@@ -7,7 +7,7 @@ SESSION_COMMAND=$(basename "$0")
 HARNESS=${SESSION_COMMAND%-session}
 
 case "$HARNESS" in
-    claude|codex|pi|vibe|opencode) ;;
+    claude|codex|pi|vibe|opencode|agy) ;;
     *)
         echo "Unsupported session command: $SESSION_COMMAND" >&2
         exit 64
@@ -155,6 +155,13 @@ if [ -n "${HARNESS_DOCKER_PATH_PREPEND:-}" ]; then
     CHILD_PATH="$HARNESS_DOCKER_PATH_PREPEND:$PATH"
 fi
 HARNESS_BIN=$(command -v "$HARNESS" 2>/dev/null) || HARNESS_BIN=$HARNESS
+# A harness pinned in the image (the Antigravity CLI) is named by absolute
+# path in HARNESS_BINARY so a user-writable PATH directory cannot shadow it
+# with a self-installed update. A wrapper on an image from before the pin
+# never sees the variable, so no version negotiation is needed.
+case "${HARNESS_BINARY:-}" in
+    /*) if [ -x "$HARNESS_BINARY" ]; then HARNESS_BIN=$HARNESS_BINARY; fi ;;
+esac
 SH_BIN=$(command -v sh 2>/dev/null) || SH_BIN="sh"
 # A command run replaces the harness: the launcher names the command in
 # HARNESS_DOCKER_RUN_COMMAND and nothing else starts. It is taken out of the

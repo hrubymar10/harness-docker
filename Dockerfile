@@ -404,6 +404,35 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
          "${HOME}/.local/bin/claude" update --target "$CC_VERSION"; \
        fi
 
+# The Antigravity CLI is a closed Google binary distributed as a tarball from
+# Google Cloud Storage, not a package registry; its release manifest carries the
+# sha512 of each architecture's tarball. The version is pinned here together
+# with those URLs and hashes, so updating it is one deliberate edit of this
+# block and the version check below fails closed when they disagree. The
+# official install script puts the binary in $HOME/.local/bin, where the CLI's
+# background self-update could later shadow an image-installed copy on PATH
+# (see docs/agy.md); this stage installs it root-owned under /usr/local/bin.
+# ── Antigravity CLI ──────────────────────────────────────────────
+# The download URLs embed Google's per-release build number, so the version is
+# not overridable as a build argument: bumping it means editing both URLs and
+# their checksums here.
+FROM base AS install-agy
+RUN set -eu; \
+    agy_version=1.6.3; \
+    case "$(uname -m)" in \
+      x86_64) tarball_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6436761342181376/linux-x64/cli_linux_x64.tar.gz"; sha512=f54007ef7aaafea36535459780c4450f86bf37c402503a87d880363645400eab63fda19fcf2deb55e451bbf901968ece1590e648a91e43be3ac072314ce1104f ;; \
+      aarch64) tarball_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6436761342181376/linux-arm/cli_linux_arm64.tar.gz"; sha512=2dfabab22d081f94d9b6abfddd2a06dc2afacbd64fc13889d128f644c1cdc1742db510351c38925a12d1f5da2c7c9bab5ce88f938df62517d8205e4e25b741a6 ;; \
+      *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    archive=/tmp/agy.tar.gz; \
+    curl -fsSL -o "$archive" "$tarball_url"; \
+    printf '%s  %s\n' "$sha512" "$archive" | sha512sum -c -; \
+    mkdir -p /out/usr/local/bin; \
+    tar -xzf "$archive" -C /tmp antigravity; \
+    install -m 0755 /tmp/antigravity /out/usr/local/bin/agy; \
+    rm -rf "$archive" /tmp/antigravity; \
+    /out/usr/local/bin/agy --version | grep -Fq "$agy_version" || { echo "the installed agy does not report version ${agy_version}" >&2; exit 1; }
+
 # ── Final image ──────────────────────────────────────────────────
 FROM base
 COPY --from=install-go /out/ /
@@ -443,7 +472,13 @@ COPY --from=install-codex /opt/harness-prefix/codex/ /usr/local/
 COPY --from=install-vibe /opt/uv-tools/ /opt/uv-tools/
 COPY --from=install-vibe /opt/harness-prefix/vibe/bin/ /usr/local/bin/
 COPY --from=install-claude --chown=${HOST_UID}:${HOST_UID} ${HOST_HOME}/.local/ ${HOST_HOME}/.local/
+COPY --from=install-agy /out/ /
 ENV OPENCODE_DISABLE_AUTOUPDATE=1
+# The Antigravity CLI's background auto-updater would otherwise install a newer
+# release into a user-writable PATH directory; the image pins the CLI instead.
+# From 1.6.3 the CLI honours 1 and on as well, but exactly true disables it on
+# every version that knows the variable.
+ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 ENV UV_TOOL_DIR=/opt/uv-tools
 ENV UV_TOOL_BIN_DIR=/usr/local/bin
 ENV VIBE_ENABLE_SYSTEM_TRUST_STORE=true
@@ -482,12 +517,20 @@ RUN set -eu; \
     capture_version pi pi --version; \
     capture_version vibe gosu "${HOST_USER}" env HOME="${HOST_HOME}" vibe --version; \
     capture_version opencode opencode --version; \
+    capture_version agy /usr/local/bin/agy --version; \
     vibe_installed=$(uv tool list 2>/dev/null | sed -n 's/^mistral-vibe v//p' | head -n 1); \
     vibe_latest=$(curl -fsS --max-time 10 https://pypi.org/pypi/mistral-vibe/json 2>/dev/null \
       | python3 -c 'import json, sys; print(json.load(sys.stdin)["info"]["version"])' 2>/dev/null || true); \
     if [ -z "$VIBE_VERSION" ] && [ -n "$vibe_installed" ] && [ -n "$vibe_latest" ] \
       && [ "$vibe_installed" != "$vibe_latest" ]; then \
       printf 'vibe.latest=%s\n' "$vibe_latest" >> "$manifest"; \
+    fi; \
+    agy_installed=$(sed -n 's/^agy=//p' "$manifest"); \
+    agy_latest=$(curl -fsS --max-time 10 https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json 2>/dev/null \
+      | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])' 2>/dev/null || true); \
+    if [ -n "$agy_installed" ] && [ "$agy_installed" != unknown ] && [ -n "$agy_latest" ] \
+      && [ "$agy_installed" != "$agy_latest" ]; then \
+      printf 'agy.latest=%s\n' "$agy_latest" >> "$manifest"; \
     fi
 
 ARG VERSION=""
@@ -499,6 +542,7 @@ RUN touch /this-is-claude-docker-env \
           /this-is-pi-docker-env \
           /this-is-vibe-docker-env \
           /this-is-opencode-docker-env \
+          /this-is-agy-docker-env \
           /this-is-harness-docker-env
 
 # ── Security wrappers (replace real binaries) ─────────────────────
@@ -518,11 +562,13 @@ RUN chmod +x /usr/bin/git /usr/bin/docker /usr/local/bin/entrypoint.sh \
     && ln -sf harness-session /usr/local/bin/pi-session \
     && ln -sf harness-session /usr/local/bin/vibe-session \
     && ln -sf harness-session /usr/local/bin/opencode-session \
+    && ln -sf harness-session /usr/local/bin/agy-session \
     && ln -sf /usr/local/bin/harness-notifier /usr/local/bin/claude-notifier \
     && ln -sf /usr/local/bin/harness-notifier /usr/local/bin/codex-notifier \
     && ln -sf /usr/local/bin/harness-notifier /usr/local/bin/pi-notifier \
     && ln -sf /usr/local/bin/harness-notifier /usr/local/bin/vibe-notifier \
-    && ln -sf /usr/local/bin/harness-notifier /usr/local/bin/opencode-notifier
+    && ln -sf /usr/local/bin/harness-notifier /usr/local/bin/opencode-notifier \
+    && ln -sf /usr/local/bin/harness-notifier /usr/local/bin/agy-notifier
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["sleep", "infinity"]

@@ -275,6 +275,7 @@ render() { # VAR=value... -> compose config of the base file plus the toolchain 
     env -i PATH="$PATH" HOME="$home" DOCKER_CONFIG="$DOCKER_CONFIG_REAL" HOST_UID=1000 HOST_USER=tester HOST_HOME="$home" \
       CLAUDE_CONFIG_DIR_HOST="$home/.claude" CODEX_HOME_HOST="$home/.codex" PI_CODING_AGENT_DIR_HOST="$home/.pi/agent" \
       VIBE_HOME_HOST="$home/.vibe" OPENCODE_CONFIG_DIR_HOST="$home/.config/opencode" OPENCODE_DATA_DIR_HOST="$home/.local/share/opencode" \
+      AGY_HOME_HOST="$home/.gemini" \
       GO_VERSION="${GO_VERSION:-}" RUST_VERSION="${RUST_VERSION:-}" \
       docker compose --env-file /dev/null "${files[@]}" config
   )

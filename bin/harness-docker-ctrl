@@ -317,12 +317,19 @@ BANNER
   [[ -z "${XDG_DATA_HOME:-}" || "$XDG_DATA_HOME" == /* ]] || die "XDG_DATA_HOME must be an absolute path: $XDG_DATA_HOME"
   OPENCODE_DATA_DIR_HOST="${XDG_DATA_HOME:-$HOME/.local/share}/opencode"
   export OPENCODE_CONFIG_DIR_HOST OPENCODE_DATA_DIR_HOST
+  # The Antigravity CLI reads its state from the container user's home, which
+  # is HOST_HOME, so the mounted host directory is fixed at $HOST_HOME/.gemini
+  # and there is no override variable; the same path is also where a host
+  # gemini CLI keeps its configuration.
+  AGY_HOME_HOST="$HOST_HOME/.gemini"
+  export AGY_HOME_HOST
   require_absolute_dir CLAUDE_CONFIG_DIR "$CLAUDE_CONFIG_DIR_HOST"
   require_absolute_dir CODEX_HOME "$CODEX_HOME_HOST"
   require_absolute_dir PI_CODING_AGENT_DIR "$PI_CODING_AGENT_DIR_HOST"
   require_absolute_dir VIBE_HOME "$VIBE_HOME_HOST"
   require_absolute_dir OPENCODE_CONFIG_DIR "$OPENCODE_CONFIG_DIR_HOST"
   require_absolute_dir OPENCODE_DATA_DIR "$OPENCODE_DATA_DIR_HOST"
+  require_absolute_dir AGY_HOME "$AGY_HOME_HOST"
   if [[ -n "${PI_PACKAGE_DIR:-}" ]]; then
     require_absolute_dir PI_PACKAGE_DIR "$PI_PACKAGE_DIR"
     export PI_PACKAGE_DIR
@@ -997,7 +1004,7 @@ cmd_shell() {
 }
 cmd_exec() {
   local harness="${1:-}"; shift || true
-  case "$harness" in claude|codex|pi|vibe|opencode) exec "$SCRIPT_DIR/$harness-docker" "$@" ;; *) die 'usage: harness-docker-ctrl exec <claude|codex|pi|vibe|opencode> [args...]' ;; esac
+  case "$harness" in claude|codex|pi|vibe|opencode|agy) exec "$SCRIPT_DIR/$harness-docker" "$@" ;; *) die 'usage: harness-docker-ctrl exec <claude|codex|pi|vibe|opencode|agy> [args...]' ;; esac
 }
 
 usage() {
@@ -1010,7 +1017,7 @@ Commands:
   restart               Stop all generations and start a new one
   status                Show generation state and live session counts
   shell                 Open a shell in the current generation
-  exec <harness> [...]  Run claude, codex, pi, vibe, or opencode
+  exec <harness> [...]  Run claude, codex, pi, vibe, opencode, or agy
   rebuild [--no-cache]  Build and atomically switch to a new generation
   build-image [--no-cache]
                         Build the image without starting a generation

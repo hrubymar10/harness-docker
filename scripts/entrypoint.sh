@@ -8,9 +8,10 @@ PI_CODING_AGENT_DIR="${PI_CODING_AGENT_DIR:-$HOST_HOME/.pi/agent}"
 VIBE_HOME_DIR="${VIBE_HOME:-$HOST_HOME/.vibe}"
 OPENCODE_CONFIG_DIR="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOST_HOME/.config}/opencode}"
 OPENCODE_DATA_DIR="${XDG_DATA_HOME:-$HOST_HOME/.local/share}/opencode"
+AGY_HOME_DIR="$HOST_HOME/.gemini"
 
 mkdir -p "$HOST_HOME" "$CODEX_HOME_DIR" "$PI_CODING_AGENT_DIR" "$VIBE_HOME_DIR" \
-  "$OPENCODE_CONFIG_DIR" "$OPENCODE_DATA_DIR"
+  "$OPENCODE_CONFIG_DIR" "$OPENCODE_DATA_DIR" "$AGY_HOME_DIR"
 # $HOST_HOME/.cache would be created root-owned by Docker when a bind mount
 # lands below it (the sccache mount), and then go build, pip, uv or Playwright
 # cannot create their own cache directories inside it. Chown only the directory
@@ -19,7 +20,7 @@ mkdir -p "$HOST_HOME/.cache"
 chown "$HOST_USER:$HOST_USER" "$HOST_HOME/.cache" 2>/dev/null || true
 chown "$HOST_USER:$HOST_USER" \
   "$HOST_HOME" "$CODEX_HOME_DIR" "$PI_CODING_AGENT_DIR" "$VIBE_HOME_DIR" \
-  "$OPENCODE_CONFIG_DIR" "$OPENCODE_DATA_DIR" \
+  "$OPENCODE_CONFIG_DIR" "$OPENCODE_DATA_DIR" "$AGY_HOME_DIR" \
   2>/dev/null || true
 
 # A mounted $CARGO_HOME/registry or /git makes Docker create the parent as root;

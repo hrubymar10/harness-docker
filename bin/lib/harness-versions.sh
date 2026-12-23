@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 
-_HARNESS_VERSION_NAMES=(claude codex pi vibe opencode)
+_HARNESS_VERSION_NAMES=(claude codex pi vibe opencode agy)
 _HARNESS_VERSION_MANIFEST=/opt/harness-docker/harness-versions
 
 # Latest upstream release of one harness, printed on stdout; empty when it
@@ -91,12 +91,18 @@ read_harness_version_manifest() {
 # image could not install, such as one without a wheel for its platform.
 print_harness_version_summary() {
   local new_manifest="$1" old_manifest="${2:-}" name new_version old_version latest note
+  # A `.latest` entry means the build wanted a newer release and could not
+  # install it (Vibe), or the image ships a deliberate pin and a newer upstream
+  # release exists (the Antigravity CLI); the wording tells the two apart.
   for name in "${_HARNESS_VERSION_NAMES[@]}"; do
     new_version=$(_manifest_version "$new_manifest" "$name")
     old_version=$(_manifest_version "$old_manifest" "$name")
     latest=$(_manifest_version "$new_manifest" "$name.latest")
     note=""
-    [[ -z "$latest" ]] || note=" (latest v$latest is not compatible)"
+    if [[ -n "$latest" ]]; then
+      if [[ "$name" == agy ]]; then note=" (pinned; latest v$latest available)"
+      else note=" (latest v$latest is not compatible)"; fi
+    fi
     if [[ -z "$new_version" || "$new_version" == unknown ]] \
       || [[ -n "$old_manifest" && "$old_version" == unknown ]]; then
       printf '* %s (version unavailable)%s\n' "$name" "$note"

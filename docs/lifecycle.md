@@ -235,7 +235,7 @@ no feature, so give the probe an argument that is harmless there, such as
 `--version`.
 
 The launchers are `claude-docker`, `codex-docker`, `pi-docker`,
-`vibe-docker`, and `opencode-docker`. Matching `*-docker-vscode-wrapper` commands provide an executable
+`vibe-docker`, `opencode-docker`, and `agy-docker`. Matching `*-docker-vscode-wrapper` commands provide an executable
 path for editor integrations.
 
 ## Controller
@@ -248,7 +248,7 @@ path for editor integrations.
   before starting fresh;
 - `status` reports generation state and live session counts;
 - `shell` opens the configured container shell at the mirrored working path;
-- `exec <claude|codex|pi|vibe|opencode> [args...]` invokes a supported launcher;
+- `exec <claude|codex|pi|vibe|opencode|agy> [args...]` invokes a supported launcher;
 - `rebuild [--no-cache|--refresh]` reinstalls only the harnesses with a new
   upstream release, upgrades Wolfi packages at most daily (`--refresh` forces
   it) on cached layers,
@@ -275,7 +275,7 @@ any of those commands to rebuild every image layer. See
 Every successful image build also updates `harness-docker:latest` for direct
 external `docker run` calls; managed generations remain pinned to versioned
 image tags. When `start` creates a fresh generation, it finishes by listing the
-five harness versions recorded in that image. `rebuild` instead compares them
+six harness versions recorded in that image. `rebuild` instead compares them
 with the outgoing image as described in [Generations and rebuilds](generations.md).
 
 See [Generations and rebuilds](generations.md) for the current-pointer, session

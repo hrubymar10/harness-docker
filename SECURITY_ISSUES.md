@@ -73,6 +73,7 @@ The following host directories are mounted read-write when configured:
 - `PI_CODING_AGENT_DIR`, normally `~/.pi/agent`, plus optional `PI_PACKAGE_DIR`
 - `VIBE_HOME`, normally `~/.vibe`
 - OpenCode configuration, normally `~/.config/opencode`, and auth/data, normally `~/.local/share/opencode`
+- Antigravity CLI state, normally `~/.gemini`, which a host `gemini` CLI also reads
 
 They may contain authentication, configuration, sessions, history, prompts, skills, extensions, packages, themes, trusted-folder state, or model definitions.
 
@@ -118,7 +119,7 @@ The wrapped Docker CLI permits useful debugging commands including `docker inspe
 
 **Severity:** Medium
 
-The Claude and Codex launchers use their non-interactive permission-bypass flags, the Vibe launcher uses its autonomous mode flag, and OpenCode uses automatic approval. The outer container is intended to be the primary accident boundary, but these flags reduce defense in depth within the harness itself.
+The Claude and Codex launchers use their non-interactive permission-bypass flags, the Vibe launcher uses its autonomous mode flag, OpenCode uses automatic approval, and the Antigravity CLI launcher uses `--dangerously-skip-permissions`. The outer container is intended to be the primary accident boundary, but these flags reduce defense in depth within the harness itself.
 
 Do not rely on an individual harness's approval UI to protect mounted paths.
 

@@ -12,7 +12,8 @@ harness-docker-ctrl beeper-stop
 
 Compose mounts `config/harness-notifier` at the shared notifier path, and the
 image exposes it through harness-specific names (`claude-notifier`,
-`codex-notifier`, `pi-notifier`, `vibe-notifier`, and `opencode-notifier`). The
+`codex-notifier`, `pi-notifier`, `vibe-notifier`, `opencode-notifier`, and
+`agy-notifier`). The
 script receives a notification category and sends the request to
 `http://host.docker.internal:9999/beep` by default.
 

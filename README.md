@@ -1,6 +1,7 @@
 # harness-docker
 
-Run Claude Code, Codex CLI, pi, Mistral Vibe, and OpenCode in one shared Docker
+Run Claude Code, Codex CLI, pi, Mistral Vibe, OpenCode, and the Antigravity CLI
+in one shared Docker
 sandbox. Host paths, user identity, shell, Git configuration, and normal Docker
 Compose workflows are mirrored closely enough that each harness still feels
 native.
@@ -20,6 +21,7 @@ isolation is required. See [Security](docs/security.md) and
 | pi | `pi-docker` | [pi](docs/pi.md) |
 | Mistral Vibe | `vibe-docker` | [Mistral Vibe](docs/vibe.md) |
 | OpenCode | `opencode-docker` | [OpenCode](docs/opencode.md) |
+| Antigravity CLI | `agy-docker` | [Antigravity CLI](docs/agy.md) |
 
 ## Quick start
 
@@ -82,8 +84,8 @@ read-write from the host. See
 - [Setup and host integration](docs/setup.md), including
   [language toolchains](docs/setup.md#language-toolchains)
 - Harnesses: [Claude Code](docs/claude-code.md), [Codex](docs/codex.md),
-  [pi](docs/pi.md), [Mistral Vibe](docs/vibe.md), and
-  [OpenCode](docs/opencode.md)
+  [pi](docs/pi.md), [Mistral Vibe](docs/vibe.md), [OpenCode](docs/opencode.md),
+  and [Antigravity CLI](docs/agy.md)
 - [Session lifecycle](docs/lifecycle.md)
 - [Generations and zero-downtime rebuilds](docs/generations.md)
 - [Updates](docs/updates.md)

@@ -13,7 +13,7 @@ harness_from_launcher() {
   launcher=${launcher%-vscode-wrapper}
   launcher=${launcher%-docker}
   case "$launcher" in
-    claude|codex|pi|vibe|opencode) printf '%s' "$launcher" ;;
+    claude|codex|pi|vibe|opencode|agy) printf '%s' "$launcher" ;;
     *) return 1 ;;
   esac
 }
@@ -26,7 +26,7 @@ harness_from_launcher() {
 harness_shared_home_env_names() {
   (
     local harness feature
-    for harness in claude codex pi vibe opencode; do
+    for harness in claude codex pi vibe opencode agy; do
       load_harness_spec "$harness"
       for feature in ${HARNESS_EXTRA_FEATURES[@]+"${HARNESS_EXTRA_FEATURES[@]}"}; do
         [[ "$feature" == *_home_shared ]] || continue
@@ -94,6 +94,21 @@ load_harness_spec() {
       HARNESS_NOTIFIER=opencode-notifier
       HARNESS_STATE_DIR_ENVS=(OPENCODE_CONFIG_DIR XDG_DATA_HOME)
       HARNESS_STATE_DIR_SUFFIXES=('' opencode)
+      ;;
+    agy)
+      # The Antigravity CLI is pinned in the image and is not user-updatable:
+      # the session runs it by absolute path so a user-writable PATH directory
+      # (which precedes /usr/local/bin) cannot shadow it with an update.
+      HARNESS_BINARY=/usr/local/bin/agy
+      HARNESS_SESSION_ENV=AGY_SESSION_ID
+      HARNESS_SESSION_WRAPPER=agy-session
+      HARNESS_LAUNCH_FLAGS=(--dangerously-skip-permissions)
+      HARNESS_NOTIFIER=agy-notifier
+      # The Antigravity CLI keeps its state in ~/.gemini and reads no
+      # environment variable to move it, so the controller mounts that host
+      # directory directly and there is no state-directory variable here.
+      HARNESS_STATE_DIR_ENVS=()
+      HARNESS_STATE_DIR_SUFFIXES=()
       ;;
     *)
       echo "Error: unsupported harness '$HARNESS'." >&2

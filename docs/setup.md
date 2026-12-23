@@ -40,10 +40,13 @@ The controller creates missing state directories. Defaults and overrides are:
 | Mistral Vibe | `~/.vibe` | `VIBE_HOME` |
 | OpenCode config | `~/.config/opencode` | `OPENCODE_CONFIG_DIR` or `XDG_CONFIG_HOME` |
 | OpenCode auth/data | `~/.local/share/opencode` | `XDG_DATA_HOME` |
+| Antigravity CLI | `~/.gemini` | none; the path is fixed (see [Antigravity CLI](agy.md)) |
 
 Authenticate only the harnesses you use on the host: run `claude`, `codex
 login`, pi or Vibe's `/login` flow, or provide the relevant provider API key.
-OpenCode authenticates with `opencode auth login` or provider keys. Unused
+OpenCode authenticates with `opencode auth login` or provider keys. Antigravity
+CLI authenticates with `agy login --no-browser` or `GEMINI_API_KEY` together
+with the `modelProvider` setting (see [Antigravity CLI](agy.md)). Unused
 harness directories may remain empty. GitHub/GitLab CLI tokens, Git
 identity, Go settings, UID, home, and shell are detected where possible.
 
@@ -62,12 +65,14 @@ AWS CLI, Node.js 24 LTS tooling, Python tooling, debuggers, language servers,
 the optional Go and Rust toolchains (see
 [Language toolchains](#language-toolchains)), the optional browser/E2E toolchain
 (see [Browser / E2E toolchain](#browser--e2e-toolchain)), the optional Slack CLI
-tool (see [Slack CLI tool](#slack-cli-tool)), and the five supported
+tool (see [Slack CLI tool](#slack-cli-tool)), and the six supported
 harnesses. Build arguments include `GO_VERSION`, `RUST_VERSION`, `CC_VERSION`, `CODEX_VERSION`, `PI_VERSION`, `VIBE_VERSION`,
 `OPENCODE_VERSION`, `SLACKCLI_VERSION`, and extra Wolfi, npm, Go, Cargo, and Python package lists. Pinning
 a harness version makes builds reproducible; empty harness-version values select
 the upstream current release, except that Vibe selects the newest release
-installable on the image (see [Mistral Vibe](vibe.md)).
+installable on the image (see [Mistral Vibe](vibe.md)) and the Antigravity CLI
+is pinned in the Dockerfile stage itself (see
+[Antigravity CLI](agy.md)).
 
 `EXTRA_PACKAGES` takes Wolfi package names, which differ from Alpine's for
 several common tools (see [Migration](migration.md#package-names)).

@@ -22,6 +22,7 @@ if [[ "$1" == info ]]; then exit 0; fi
 if [[ "$1" == version ]]; then echo "${MOCK_API:-1.44}"; exit 0; fi
 if [[ "$1" == compose ]]; then
   for ((i=1;i<=$#;i++)); do if [[ "${!i}" == -f ]]; then j=$((i+1)); [[ -f "${!j}" ]] && sed 's/^/YAML:/' "${!j}" >> "$MOCK_LOG"; fi; done
+  printf 'ENV: AGY_HOME_HOST=%s\n' "${AGY_HOME_HOST-unset}" >> "$MOCK_LOG"
   if [[ "$*" == *' config'* && "$*" != *' -q'* ]]; then printf 'services:\n  harness:\n    volumes:\n      - source: /allowed\n'; fi
   exit 0
 fi
@@ -80,10 +81,12 @@ x-excludes:
   - $home/projects/secrets
 EOF
 env "${common[@]}" HOME="$home" HOST_HOME="$home" CLAUDE_CONFIG_DIR="$home/.claude-custom" CODEX_HOME="$home/.codex-custom" PI_CODING_AGENT_DIR="$home/.pi/custom" PI_PACKAGE_DIR="$home/.pi/packages" VIBE_HOME="$home/.vibe-custom" OPENCODE_CONFIG_DIR="$home/.opencode-custom" XDG_CONFIG_HOME="$home/.config-custom" XDG_DATA_HOME="$home/.data-custom" DOCKER_GPU=all "$ROOT/bin/harness-docker-ctrl" build-image >/dev/null
-for d in "$home/.claude-custom" "$home/.codex-custom" "$home/.pi/custom" "$home/.pi/packages" "$home/.vibe-custom" "$home/.opencode-custom" "$home/.data-custom/opencode"; do [[ -d "$d" ]]; done
+for d in "$home/.claude-custom" "$home/.codex-custom" "$home/.pi/custom" "$home/.pi/packages" "$home/.vibe-custom" "$home/.opencode-custom" "$home/.data-custom/opencode" "$home/.gemini"; do [[ -d "$d" ]]; done
 grep -Fxq "YAML:      - $home/AGENTS.md:$home/AGENTS.md" "$MOCK_LOG"
 grep -Fxq "YAML:      - $home/.codex-custom/packages:ro,size=0" "$MOCK_LOG"
 grep -Fxq "YAML:      - $home/.codex-custom/app-server-control:ro,size=0" "$MOCK_LOG"
+grep -Fxq 'YAML:      - ${AGY_HOME_HOST}:${HOST_HOME}/.gemini' "$MOCK_LOG"
+grep -Fxq "ENV: AGY_HOME_HOST=$home/.gemini" "$MOCK_LOG"
 if grep -Fq "$home/.codex-custom/app-server-daemon" "$MOCK_LOG"; then exit 1; fi
 grep -Fq 'count: all' "$MOCK_LOG"; grep -Fq "/dev/null:$home/projects/.env:ro" "$MOCK_LOG"; grep -Fq "$home/projects/secrets:ro,size=0" "$MOCK_LOG"
 for variable in OPENCODE_CONFIG_DIR XDG_CONFIG_HOME XDG_DATA_HOME; do grep -Fq -- "- $variable" "$MOCK_LOG"; done
@@ -91,8 +94,18 @@ for variable in OPENCODE_CONFIG_DIR XDG_CONFIG_HOME XDG_DATA_HOME; do grep -Fq -
 default_home="$TMP/default"; mkdir -p "$default_home"
 env -u CLAUDE_CONFIG_DIR -u CODEX_HOME -u PI_CODING_AGENT_DIR -u PI_PACKAGE_DIR -u VIBE_HOME -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME -u XDG_DATA_HOME \
   "${common[@]}" HOME="$default_home" HOST_HOME="$default_home" "$ROOT/bin/harness-docker-ctrl" build-image > "$TMP/default.out" 2>&1
-[[ -d "$default_home/.claude" && -d "$default_home/.codex" && -d "$default_home/.pi/agent" && -d "$default_home/.vibe" && -d "$default_home/.config/opencode" && -d "$default_home/.local/share/opencode" ]]
+[[ -d "$default_home/.claude" && -d "$default_home/.codex" && -d "$default_home/.pi/agent" && -d "$default_home/.vibe" && -d "$default_home/.config/opencode" && -d "$default_home/.local/share/opencode" && -d "$default_home/.gemini" ]]
 grep -Fq 'CLAUDE_CONFIG_DIR was not set' "$TMP/default.out"
+
+# The Antigravity CLI reads its state from the container user's home, which is
+# HOST_HOME: a host home that differs from $HOME still mounts at the same
+# in-container path, and only the real host home is created.
+: > "$MOCK_LOG"
+split_home="$TMP/split-home"; split_host="$TMP/split-host"; mkdir -p "$split_home" "$split_host/projects"
+env -u CLAUDE_CONFIG_DIR -u CODEX_HOME -u PI_CODING_AGENT_DIR -u PI_PACKAGE_DIR -u VIBE_HOME -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME -u XDG_DATA_HOME \
+  "${common[@]}" HOME="$split_home" HOST_HOME="$split_host" "$ROOT/bin/harness-docker-ctrl" build-image > "$TMP/split.out" 2>&1
+[[ ! -d "$split_home/.gemini" && -d "$split_host/.gemini" ]]
+grep -Fxq "ENV: AGY_HOME_HOST=$split_host/.gemini" "$MOCK_LOG"
 
 refuse_home="$TMP/refuse"; mkdir -p "$refuse_home"; touch "$refuse_home/.claude.json"
 if env -u CLAUDE_CONFIG_DIR -u CODEX_HOME -u PI_CODING_AGENT_DIR -u PI_PACKAGE_DIR -u VIBE_HOME -u OPENCODE_CONFIG_DIR -u XDG_CONFIG_HOME -u XDG_DATA_HOME \

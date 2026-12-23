@@ -1,0 +1,80 @@
+# Antigravity CLI (agy)
+
+The Antigravity CLI is Google's closed-source `agy` binary. The image installs
+the pinned release from the official tarball distribution: the version and the
+per-architecture sha512 digests from its release manifest live together in the
+`install-agy` Dockerfile stage, the download is verified against that digest,
+and an architecture without a pinned digest fails the build. Updating the pin
+is a deliberate edit of that stage; the version and the tarball URLs must move
+together. The build's version summary records `agy.latest` when upstream has a
+newer release than the pin, so a stale pin is visible on `rebuild`.
+
+Run `agy-docker`; arguments are forwarded after `--dangerously-skip-permissions`,
+or after `AGY_LAUNCH_FLAGS` when that override is set. Integrations that accept
+a CLI executable can use the absolute path to `agy-docker-vscode-wrapper`. The
+launcher exports `AGY_SESSION_ID` and uses the shared session cleanup and
+generation-pinning behavior.
+
+The binary requires glibc; the Wolfi base satisfies it. The image installs the
+binary root-owned under `/usr/local/bin`, never in `$HOME/.local/bin`.
+
+## Authentication
+
+Headless and interactive runs reuse cached credentials from the shared state
+directory. Authenticate once on the host:
+
+- `agy login` opens a browser; `agy login --no-browser` prints a sign-in URL and
+  accepts the authorization code on the terminal, which works over SSH; and
+- `agy login --status --no-browser` exits 0 when signed in and 1 otherwise.
+
+Alternatively set `GEMINI_API_KEY` in `config/.env` (it is passed to the
+container) and set `"modelProvider": "gemini"` in
+`~/.gemini/antigravity-cli/settings.json`; only the `GEMINI_API_KEY` variable is
+read — a key under another name or in a `.env` file has no effect, and the CLI
+refuses to start when the provider is set to `gemini` without the variable.
+
+An unauthenticated run without a terminal exits with an authentication error
+instead of hanging.
+
+## State
+
+Antigravity CLI keeps its configuration, MCP servers, and conversation
+databases under `~/.gemini`. It offers no environment variable to relocate
+that directory, so harness-docker mounts the host's `$HOME/.gemini` read-write
+at the same path in the container. That directory is shared with a host
+`gemini` CLI, which reads the same path, so state written by one is visible to
+the other. There is no override variable for it; only the path itself is
+fixed.
+
+## Permissions
+
+The launcher starts `agy` with `--dangerously-skip-permissions`, which
+auto-approves all tool calls, like the other harness launchers; set
+`AGY_LAUNCH_FLAGS=` (empty) or your own flags to replace it. In headless runs
+(`agy -p`), an action that would need approval but cannot get it is soft-denied:
+the run continues, exits 0, and prints a notice naming the tool to stderr, so
+an exit code alone does not prove an action ran; check stderr, or grant tools
+ahead of time with `permissions.allow` rules in
+`~/.gemini/antigravity-cli/settings.json`.
+
+## Self-update
+
+The CLI self-updates in the background during regular runs and offers an
+explicit `agy update` command. The image sets
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`, the variable the CLI documents and reads
+to disable its background updater, so regular runs never touch an update.
+Inside the sandbox the explicit command meets the same root-owned binary: an
+`agy update` run as the container user reports `directory /usr/local/bin is
+not fully accessible (readable: true, writable: false)`, installs nothing, and
+creates no `$HOME/.local/bin` copy. The install script would place the binary
+in `$HOME/.local/bin`, which the mirrored `PATH` puts first, so the image
+deliberately installs under `/usr/local/bin` instead and the session starts
+that pinned binary by absolute path (`HARNESS_BINARY`), so even a copy that
+some later CLI release placed in a user-writable directory cannot shadow it.
+A rebuild restores the pinned release in every case.
+
+## License
+
+The Antigravity CLI is proprietary Google software distributed under Google's
+Antigravity terms, not an open-source license. Its inclusion in the image is a
+decided dependency; review the current terms before redistributing the image.
