@@ -606,7 +606,7 @@ generation_id() {
   local version="$1" base candidate n=0
   base=$(printf '%s-%s' "$version" "$(date -u +%Y%m%d%H%M%S)" | sed 's/[^A-Za-z0-9._-]/-/g')
   candidate="$base"
-  while generation_project_name "$candidate" >/dev/null && list_generations | grep -Fxq "$candidate"; do ((n++)) || true; candidate="$base-$n"; done
+  while generation_project_name "$candidate" >/dev/null && grep -Fxq "$candidate" < <(list_generations); do ((n++)) || true; candidate="$base-$n"; done
   printf '%s' "$candidate"
 }
 
