@@ -315,9 +315,10 @@ unset HELPER_DONE
 
 case_begin "A busy container still ends stopped within the stop grace"
 # A harness that outlives TERM keeps cleanup polling for its 2 s TERM window
-# while other container processes fill /proc. Cleanup must not add a scan
-# process per /proc entry on each tick, or it outruns the launcher's 5 s grace
-# and the stop is reported killed instead of stopped.
+# while other container processes fill /proc. With 100 extra processes the
+# scan must still keep up: the read builtin it replaced spins in busybox 1.38
+# ash after a caught signal, which stalled cleanup past the launcher's 5 s
+# grace and reported the stop killed instead of stopped.
 if [[ -d /proc/self ]]; then
   busy_sleep=$((4000000 + $$))
   for ((i = 0; i < 100; i++)); do
@@ -351,6 +352,9 @@ if [[ -d /proc/self ]]; then
 else
   echo "SKIP: no /proc/self on this host"
 fi
+# The busy case ran with IGNORE_TERM=1; clear it again so later cases keep
+# their own stop behaviour.
+export IGNORE_TERM=0
 
 case_begin "A command run starts no harness"
 # A command run starts no harness: it streams stdout and stderr, reads no input,

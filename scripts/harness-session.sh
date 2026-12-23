@@ -46,13 +46,14 @@ HARNESS_PID=""
 # shellcheck disable=SC2329
 session_running() {
     if [ -d /proc/self ]; then
-        # One awk process per tick: a shell read builtin in busybox 1.38 ash
-        # spins after a caught signal (Wolfi), and a cat per entry forks for
-        # every process in a busy container. getline in BEGIN keeps a /proc
-        # entry that exits during the scan from aborting busybox awk, and
-        # close() keeps the descriptor count bounded. The command name can
+        # One awk process per tick: the shell read builtin it replaced spins
+        # in busybox 1.38 ash after a caught signal (Wolfi), which stalled
+        # cleanup. LC_ALL=C matches bytes, so a command name that is not
+        # valid UTF-8 cannot break the ")" regex below. getline in BEGIN keeps
+        # a /proc entry that exits during the scan from aborting busybox awk,
+        # and close() keeps the descriptor count bounded. The command name can
         # contain spaces and parentheses, so keep the fields after its last ")".
-        awk -v shell="$$" '
+        LC_ALL=C awk -v shell="$$" '
             BEGIN {
                 if ((getline self_stat < "/proc/self/stat") > 0) {
                     split(self_stat, self_fields, " ")
