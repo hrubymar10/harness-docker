@@ -46,15 +46,43 @@ HARNESS_PID=""
 # shellcheck disable=SC2329
 session_running() {
     if [ -d /proc/self ]; then
-        for stat in /proc/[0-9]*/stat; do
-            [ "$stat" = "/proc/$$/stat" ] && continue
-            read -r line 2>/dev/null < "$stat" || continue
-            # After the command name: state, parent, process group.
-            # shellcheck disable=SC2086
-            set -- ${line##*) }
-            [ "$3" = "$$" ] && [ "$1" != Z ] && return 0
-        done
-        return 1
+        # One awk process per tick: a shell read builtin in busybox 1.38 ash
+        # spins after a caught signal (Wolfi), and a cat per entry forks for
+        # every process in a busy container. getline in BEGIN keeps a /proc
+        # entry that exits during the scan from aborting busybox awk, and
+        # close() keeps the descriptor count bounded. The command name can
+        # contain spaces and parentheses, so keep the fields after its last ")".
+        awk -v shell="$$" '
+            BEGIN {
+                if ((getline self_stat < "/proc/self/stat") > 0) {
+                    split(self_stat, self_fields, " ")
+                    self_pid = self_fields[1] + 0
+                    close("/proc/self/stat")
+                }
+                found = 0
+                for (i = 1; i < ARGC; i++) {
+                    file = ARGV[i]
+                    line = ""
+                    if ((getline line < file) <= 0) {
+                        close(file)
+                        continue
+                    }
+                    close(file)
+                    split(line, head, " ")
+                    pid = head[1] + 0
+                    if (pid == shell || pid == self_pid) continue
+                    rest = line
+                    sub(/^.*\) /, "", rest)
+                    split(rest, fields, " ")
+                    if (fields[1] != "Z" && fields[3] + 0 == shell) {
+                        found = 1
+                        break
+                    }
+                }
+                exit(found ? 0 : 1)
+            }
+        ' /proc/[0-9]*/stat
+        return $?
     fi
     # No /proc: list every process with its group and state, and wait for the
     # lister to exit before the list is judged. busybox ps (the container

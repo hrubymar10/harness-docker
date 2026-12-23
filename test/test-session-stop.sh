@@ -21,9 +21,11 @@ SOURCE_ROOT="$ROOT"
 TMP=$(mktemp -d); source "$ROOT/test/fixture-root.sh"; make_fixture_root
 POINTER="$ROOT/config/.current-generation"
 ENV_FILE="$ROOT/config/.env"
+cleanup_pids=()
 restore() {
   local pid
   for pid in $(cat "$TMP"/harness-*.pid 2>/dev/null); do kill -KILL "$pid" 2>/dev/null || true; done
+  for pid in "${cleanup_pids[@]+"${cleanup_pids[@]}"}"; do kill -KILL "$pid" 2>/dev/null || true; done
   rm -rf "$TMP"
 }
 trap restore EXIT
@@ -310,6 +312,45 @@ status=0; wait_bounded 15 "$launcher" || status=$?
 [[ -e "$HELPER_DONE" ]] || { echo "a helper of the session was killed before it finished" >&2; exit 1; }
 exec 4>&-
 unset HELPER_DONE
+
+case_begin "A busy container still ends stopped within the stop grace"
+# A harness that outlives TERM keeps cleanup polling for its 2 s TERM window
+# while other container processes fill /proc. Cleanup must not add a scan
+# process per /proc entry on each tick, or it outruns the launcher's 5 s grace
+# and the stop is reported killed instead of stopped.
+if [[ -d /proc/self ]]; then
+  busy_sleep=$((4000000 + $$))
+  for ((i = 0; i < 100; i++)); do
+    sleep "$busy_sleep" &
+    cleanup_pids+=("$!")
+  done
+  export HARNESS_PID_FILE="$TMP/harness-busy.pid" IGNORE_TERM=1
+  reset_debug_log; : > "$TMP/report3"
+  rm -f "$TMP/in" "$TMP/err"; mkfifo "$TMP/in"; exec 4<>"$TMP/in"
+  set -m
+  (cd "$TMP/work/project"; exec env HARNESS_DOCKER_SESSION_END_FD=3 \
+    "$ROOT/bin/claude-docker" < "$TMP/in" > "$TMP/out" 2> "$TMP/err" 3>"$TMP/report3") &
+  launcher=$!
+  set +m
+  wait_for '[[ -s "$HARNESS_PID_FILE" && -n "$(session_pidfile)" ]]'
+  start=$SECONDS
+  kill -HUP "$launcher"
+  status=0; wait_bounded 15 "$launcher" || status=$?
+  elapsed=$((SECONDS - start))
+  [[ "$status" == 129 ]] || { echo "busy stop: launcher exited $status" >&2; exit 1; }
+  [[ "$(cat "$TMP/report3")" =~ ^HARNESS_DOCKER_SESSION_END=cid-pinned:[0-9]+-[0-9]+-[0-9]+\ stopped$ ]] \
+    || { echo "busy stop did not report stopped: $(cat "$TMP/report3")" >&2; exit 1; }
+  grep -q 'stop_session_now .* result=stopped' "$TMP/debug.log" \
+    || { echo "busy stop was not confirmed stopped: $(cat "$TMP/debug.log")" >&2; exit 1; }
+  ((elapsed <= STOP_LIMIT_SECONDS)) || { echo "busy stop took $elapsed s" >&2; exit 1; }
+  [[ -z "$(session_pidfile)" ]]
+  running "${cleanup_pids[0]}" || { echo "busy stop affected an unrelated process" >&2; exit 1; }
+  kill "${cleanup_pids[@]}" 2>/dev/null || true
+  cleanup_pids=()
+  exec 4>&-
+else
+  echo "SKIP: no /proc/self on this host"
+fi
 
 case_begin "A command run starts no harness"
 # A command run starts no harness: it streams stdout and stderr, reads no input,
