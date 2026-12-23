@@ -62,7 +62,7 @@ checks there too.
 
 The running-container smoke suite also finds Codex's `codex-path/rg` entry and
 executes `--version`. This protects the image contract that the vendored path
-resolves to Alpine's working system ripgrep rather than an incompatible bundled
+resolves to Wolfi's working system ripgrep rather than an incompatible bundled
 binary.
 
 Dependency changes require explicit approval before editing package lists or Go

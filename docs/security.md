@@ -46,6 +46,16 @@ that can download and execute code. These are intentional usability choices,
 not containment guarantees; review image pins and additions as trusted supply
 chain inputs.
 
+The image base is a digest-pinned `cgr.dev/chainguard/wolfi-base` manifest
+rather than its rolling `latest` tag, so a build moves to a newer base only
+when the digest in `Dockerfile` is deliberately changed. To refresh it, resolve
+the current multi-architecture manifest digest (for example with
+`docker buildx imagetools inspect cgr.dev/chainguard/wolfi-base:latest`), update
+the `FROM` digest, review the resulting package changes in arm64 and amd64
+builds, and run `make lint && make test` before committing the new digest. The
+daily `apk upgrade` layer still picks up package fixes within the pinned base;
+it does not move the base digest.
+
 ## Docker access
 
 Compose places two services between the harness and the host daemon. The filter
@@ -85,7 +95,7 @@ user's temporary files to sandbox processes.
   Programs that ship their own root store, such as Node's bundled store, the
   harness CLIs built on embedded runtimes, and the browser toolchain's
   Chromium, only stop trusting a distrusted CA once
-  their own release does; a rebuild picks up such a release when Alpine or the
+  their own release does; a rebuild picks up such a release when Wolfi or the
   harness publishes it.
 - With the browser toolchain on, Chromium in the sandbox must run with
   `--no-sandbox`: Docker's default seccomp profile blocks the unprivileged

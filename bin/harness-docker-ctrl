@@ -424,10 +424,30 @@ prepare_aws_ai_proxy_env() {
 }
 
 resolve_shell() {
-  case "$(basename "$1")" in
-    ash|sh|bash) echo "/bin/$(basename "$1")" ;; dash|elvish|fish|nu|nushell) echo "/usr/bin/$(basename "$1")" ;;
-    ksh|loksh|mksh|oksh|tcsh|csh|yash|zsh) echo "/bin/$(basename "$1")" ;; *) echo /bin/bash ;;
+  local name
+  name=$(basename "$1")
+  case "$name" in
+    ash|sh) echo /bin/sh ;;
+    bash) echo /bin/bash ;;
+    dash|elvish|fish|nu|zsh) echo "/usr/bin/$name" ;;
+    nushell) echo /usr/bin/nu ;;
+    ksh|loksh|mksh|oksh|tcsh|yash)
+      echo "Warning: shell '$name' is not available in the Wolfi image; falling back to /bin/bash; see docs/migration.md." >&2
+      echo /bin/bash ;;
+    *) echo /bin/bash ;;
   esac
+}
+
+warn_alpine_package_names() {
+  local pkg
+  local -a legacy=()
+  for pkg in ${EXTRA_PACKAGES:-}; do
+    case "$pkg" in
+      python3|python3-dev|py3-pip|g++|github-cli|aws-cli|docker-cli-compose|nodejs|shellcheck|cargo-deny|chromium-swiftshader)
+        legacy+=("$pkg") ;;
+    esac
+  done
+  ((${#legacy[@]} == 0)) || echo "Warning: EXTRA_PACKAGES uses names from the former Alpine image: ${legacy[*]}; see docs/migration.md#package-names." >&2
 }
 
 setup_env() {
@@ -593,7 +613,7 @@ wait_for_generation() {
   return 1
 }
 
-# The token keys the Alpine upgrade layer (and is the per-harness fallback key).
+# The token keys the Wolfi upgrade layer (and is the per-harness fallback key).
 # It is reused until it is a day old, unless minting is forced.
 resolve_harness_refresh() {
   local mint="$1" token now
@@ -636,6 +656,7 @@ start_generation() {
   image_override="$IMAGE_OVERRIDE"
   echo "Building generation $generation (version $version)..."
   print_toolchain_summary
+  warn_alpine_package_names
   # The reaper counts the builder heartbeat as a live session, so a concurrent
   # cleanup cannot down this generation while it is built and started. Failure
   # is non-fatal: without a refresher the marker just expires like today.
@@ -886,6 +907,7 @@ cmd_build_image() {
   version=$(harness_version); generation_image_override "$version"; image_override="$IMAGE_OVERRIDE"
   project="${HARNESS_COMPOSE_PROJECT_NAME}-build"
   print_toolchain_summary
+  warn_alpine_package_names
 
   local mint=false; [[ "$no_cache" == true ]] && mint=true
   resolve_harness_refresh "$mint"

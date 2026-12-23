@@ -59,8 +59,8 @@ processes get it, but the old image's login shells do not put it back until
 session wrapper, which puts it first on `PATH` as its last step before it starts
 the harness or the command. The variable stays exported, and the image's
 `/etc/profile.d` PATH script puts it first again (once) in the login shells
-that a harness starts, which Alpine's `/etc/profile` would otherwise reset;
-fish and zsh inherit `PATH` or read that profile, so they need nothing more.
+that a harness starts, in case a login profile rebuilds `PATH`; fish and zsh
+inherit `PATH` or read that profile, so they need nothing more.
 The path is the one the launcher was given, rebased from the resolved
 directory, so it matches the mirrored working directory the container uses. It applies to every launch mode (interactive, command
 run, resume and continue). The rest of `PATH` is untouched, so a shim can find
@@ -250,7 +250,7 @@ path for editor integrations.
 - `shell` opens the configured container shell at the mirrored working path;
 - `exec <claude|codex|pi|vibe|opencode> [args...]` invokes a supported launcher;
 - `rebuild [--no-cache|--refresh]` reinstalls only the harnesses with a new
-  upstream release, upgrades Alpine packages at most daily (`--refresh` forces
+  upstream release, upgrades Wolfi packages at most daily (`--refresh` forces
   it) on cached layers,
   starts, health-checks, and switches to a replacement;
 - `build-image [--no-cache]` builds without starting a generation; and
@@ -267,7 +267,7 @@ stops a previously running gateway, and `stop` always stops it. Use
 container rebuild. See [Host MCP gateway](mcpbridge.md).
 
 All builds reuse cached layers; harnesses reinstall only when their latest
-upstream version changes, and the Alpine upgrade refreshes when the saved
+upstream version changes, and the Wolfi upgrade refreshes when the saved
 refresh token is missing, invalid, or a day old. Use `--no-cache` with
 any of those commands to rebuild every image layer. See
 [Generations and rebuilds](generations.md).

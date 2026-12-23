@@ -49,9 +49,13 @@ the reap also removes the retired generation's images unless
 Use `harness-docker-ctrl shell`, `exec`, `rebuild`, `gc`, or `stop` for shared
 lifecycle operations. Read [Setup](docs/setup.md) before first use.
 `rebuild` reinstalls only the harness CLIs with a new upstream release and
-upgrades Alpine packages daily (`rebuild --refresh` forces it), reusing cached
+upgrades Wolfi packages daily (`rebuild --refresh` forces it), reusing cached
 layers otherwise; pass `--no-cache` for a full rebuild. Successful builds also tag the image as
 `harness-docker:latest` for direct external runs.
+
+The image is based on Wolfi; `EXTRA_PACKAGES` uses Wolfi package names, which
+differ from Alpine's for several common tools (see
+[Package names](docs/migration.md#package-names)).
 
 The Go and Rust toolchains are optional and switched by `GO_TOOLCHAIN` and
 `RUST_TOOLCHAIN` (`yes`, `auto`, or `no`; default `auto`, which installs a

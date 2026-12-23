@@ -1,7 +1,8 @@
 #!/bin/sh
 
-# harness-docker runs login shells on Alpine, whose /etc/profile resets PATH
-# and would otherwise drop tool locations added by image ENV PATH directives.
+# harness-docker runs login shells that read /etc/profile; keep the tool
+# locations added by image ENV PATH directives present even if a profile
+# rebuilds PATH.
 case ":$PATH:" in
   *:/usr/local/go/bin:*) ;;
   *) PATH="/usr/local/go/bin:$PATH" ;;

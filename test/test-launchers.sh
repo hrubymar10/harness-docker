@@ -413,7 +413,7 @@ out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_DOCKER_PATH_PREPEND="
 out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_DOCKER_PATH_PREPEND="$project/shims" HARNESS_DOCKER_RUN_COMMAND='printf "%s\n" "$PATH"' "$TMP/session-bin/claude-session" </dev/null)
 [[ "$out" != *SHIMMED* && "$out" == "$project/shims:"* ]]
 rm -f "$project/shims/claude" "$project/shims/sh" "$project/shims/sleep"
-# A login shell resets PATH (as Alpine's /etc/profile does) and the profile script restores the prefix once.
+# A login shell may rebuild PATH (as /etc/profile can) and the profile script restores the prefix once.
 printf 'PATH=/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n' > "$TMP/etc-profile"
 for login in 'sh -l' 'bash -l'; do
   # shellcheck disable=SC2016

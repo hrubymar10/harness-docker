@@ -6,16 +6,18 @@ set -euo pipefail
 # Example: rust-install.sh 1.85.0
 # The toolchain lives in the system-wide RUSTUP_HOME and CARGO_HOME below, with
 # rustfmt, clippy and rust-analyzer on a minimal profile. rustup-init is the
-# musl build for this architecture and is verified against its published
+# build for this architecture and libc and is verified against its published
 # SHA-256 before it runs.
 
 VERSION="${1:?Usage: rust-install.sh <version> (e.g. 1.85.0)}"
 export RUSTUP_HOME=/usr/local/rustup
 export CARGO_HOME=/usr/local/cargo
 ARCH=$(uname -m)
+LIBC=gnu
+if compgen -G '/lib/ld-musl-*.so.1' >/dev/null; then LIBC=musl; fi
 case "$ARCH" in
-  x86_64) TARGET=x86_64-unknown-linux-musl ;;
-  aarch64) TARGET=aarch64-unknown-linux-musl ;;
+  x86_64) TARGET=x86_64-unknown-linux-${LIBC} ;;
+  aarch64) TARGET=aarch64-unknown-linux-${LIBC} ;;
   *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
 esac
 

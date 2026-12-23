@@ -4,6 +4,41 @@
 and controller. The launchers remain `claude-docker`, `codex-docker`,
 `pi-docker`, and `vibe-docker`; only their containing repository changes.
 
+## Package names
+
+The shared image is Wolfi-based, so `EXTRA_PACKAGES` and container-side `apk`
+commands use Wolfi package names. Common differences from Alpine:
+
+| Alpine | Wolfi |
+| --- | --- |
+| `python3`, `python3-dev`, `py3-pip` | `python-3.14`, `python-3.14-dev`, `py3.14-pip` |
+| `g++` | `gcc` (`gcc` provides the C++ driver) |
+| `github-cli` | `gh` |
+| `aws-cli` | `aws-cli-2` |
+| `docker-cli-compose` | `docker-compose` |
+| `nodejs` | `nodejs-24` (LTS) |
+
+Wolfi has no `shellcheck` or `cargo-deny` packages; the image already provides
+`shellcheck` from a pinned upstream release and `cargo-deny` with the Rust
+toolchain, so do not add them to `EXTRA_PACKAGES`. `chromium-swiftshader` is not
+a separate Wolfi package because SwiftShader is bundled in `chromium`. The
+shells `ksh`, `loksh`, `mksh`, `oksh`, `tcsh`, and `yash` are not available;
+configure `CONTAINER_SHELL` with `bash`, `zsh`, `fish`, `dash`, `elvish`, or
+`nu`. `font-freefont` and the full `font-noto` set are not installed; the
+browser toolchain uses `font-noto-sans-variable`, `font-wqy-microhei`, and
+`font-noto-emoji`.
+
+### Rebuild artifacts from the old musl container
+
+The base moved from Alpine/musl to Wolfi/glibc, so build artifacts created inside
+the old container must be rebuilt rather than reused: recreate Python virtualenvs
+so compiled wheels match glibc
+(`rm -rf .venv && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`),
+reinstall `node_modules` when it contains native addons or musl-specific optional
+packages such as `esbuild` (`rm -rf node_modules && npm install`), and remove Rust
+`target/` directories because the target triple changed and the old outputs are
+dead weight (`rm -rf target && cargo build`).
+
 ## 1. Stop and back up
 
 Finish active harness sessions, stop the legacy stacks, and back up their ignored

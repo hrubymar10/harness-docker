@@ -36,7 +36,7 @@ a script's `codex exec`, therefore never finds the host daemon either, and nothi
 in the sandbox can write a daemon into the host's `CODEX_HOME`.
 
 The package's expected `codex-path/rg` helper is intentionally a symlink to the
-image's Alpine `/usr/bin/rg` (ripgrep 15.1.0 in the current base repositories).
-Using the system binary avoids the incompatible bundled helper on Alpine while
-preserving the path Codex invokes. The image build runs that exact symlink with
+image's Wolfi `/usr/bin/rg` (ripgrep 16.0.0 in the current Wolfi repositories).
+Using the system binary avoids the incompatible bundled helper while preserving
+the path Codex invokes. The image build runs that exact symlink with
 `--version`, so a missing or unusable helper fails the build.

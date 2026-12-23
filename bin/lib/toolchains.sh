@@ -105,9 +105,8 @@ toolchain_resolve_one() {
 # E2E_BROWSER_TOOLCHAIN (yes or no) and BROWSER_VERSION. With the browser
 # toolchain on, toolchain_compose_yaml adds the driver variables that point
 # Node browser drivers at the system Chromium to the container environment, so
-# a project's `npm install` does not download a browser it could not run on
-# musl anyway. Fails when an EXTRA_* package list is set for a toolchain that
-# is off.
+# a project's `npm install` does not download a duplicate browser. Fails when
+# an EXTRA_* package list is set for a toolchain that is off.
 resolve_toolchains() {
   GO_TOOLCHAIN="${GO_TOOLCHAIN:-auto}"
   RUST_TOOLCHAIN="${RUST_TOOLCHAIN:-auto}"

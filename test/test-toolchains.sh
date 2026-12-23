@@ -349,18 +349,37 @@ grep -Fq 'mkdir -p "$HOST_HOME/.cache"' "$ROOT/scripts/entrypoint.sh"
 grep -Fq 'chown "$HOST_USER:$HOST_USER" "$HOST_HOME/.cache"' "$ROOT/scripts/entrypoint.sh"
 if grep -Eq 'chown.*-R.*"\$HOST_HOME/\.cache"' "$ROOT/scripts/entrypoint.sh"; then echo 'entrypoint must not chown .cache recursively' >&2; exit 1; fi
 if grep -Fq 'SCCACHE_DIR' "$ROOT/scripts/entrypoint.sh"; then echo 'entrypoint must not touch the sccache directory' >&2; exit 1; fi
-# cargo-audit, cargo-deny, cmake, perl and sccache come only with Rust, as
-# Alpine packages. perl is needed by build scripts such as openssl-src.
-grep -Fq 'if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cargo-deny cmake perl sccache; fi' "$ROOT/Dockerfile"
+# cargo-audit, cmake, perl and sccache come only with Rust, as Wolfi packages.
+# perl is needed by build scripts such as openssl-src. cargo-deny comes from a
+# pinned upstream release stage, only when Rust is on.
+grep -Fq 'if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cmake perl sccache; fi' "$ROOT/Dockerfile"
 if grep -E 'cargo install[^#]*(cargo-audit|cargo-deny)' "$ROOT/Dockerfile" >/dev/null; then echo 'cargo-audit/deny must not be cargo-installed' >&2; exit 1; fi
-# The browser packages come only with the browser toolchain on, as Alpine
+# The base image stays digest-pinned, and shellcheck/cargo-deny are pinned
+# upstream release stages with a checksum for each supported architecture.
+grep -Fq 'FROM cgr.dev/chainguard/wolfi-base@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc AS base' "$ROOT/Dockerfile"
+if grep -Fq 'wolfi-base:latest' "$ROOT/Dockerfile"; then echo 'base image must stay digest-pinned' >&2; exit 1; fi
+grep -Fq 'FROM base AS install-shellcheck' "$ROOT/Dockerfile"
+grep -Fq 'FROM base AS install-cargo-deny' "$ROOT/Dockerfile"
+grep -Fq 'ARG SHELLCHECK_VERSION=0.12.0' "$ROOT/Dockerfile"
+grep -Fq 'ARG CARGO_DENY_VERSION=0.22.3' "$ROOT/Dockerfile"
+for sha in \
+  11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e \
+  67c620344c90f87fe229844d537bc45499c9e6bb93efeb136d0ccf05b6f51aed \
+  f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c \
+  7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d
+do
+  grep -Fq "$sha" "$ROOT/Dockerfile" || { echo "missing pinned checksum $sha" >&2; exit 1; }
+done
+grep -Fq 'COPY --from=install-shellcheck /out/ /' "$ROOT/Dockerfile"
+grep -Fq 'COPY --from=install-cargo-deny /out/ /' "$ROOT/Dockerfile"
+# The browser packages come only with the browser toolchain on, as Wolfi
 # packages. With the toolchain on, a global puppeteer-core installs in the
 # browser stage into /out: scripts only, so no browser download and no
 # postinstall can run, keyed on the daily HARNESS_REFRESH, with a require
 # smoke check. Nothing may npm-install any playwright variant globally, and
 # the full `puppeteer` package must never appear, not even on a line that
 # also installs puppeteer-core, so puppeteer is checked word by word.
-grep -Fq 'if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then apk add --no-cache chromium chromium-swiftshader font-freefont font-noto ffmpeg; fi' "$ROOT/Dockerfile"
+grep -Fq 'if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then apk add --no-cache chromium font-noto-sans-variable font-wqy-microhei font-noto-emoji ffmpeg; fi' "$ROOT/Dockerfile"
 grep -Fq 'npm install -g --ignore-scripts --prefix /out/usr/local puppeteer-core' "$ROOT/Dockerfile"
 grep -Fq 'require("/out/usr/local/lib/node_modules/puppeteer-core")' "$ROOT/Dockerfile"
 if grep -E 'npm install[^#]*playwright' "$ROOT/Dockerfile" >/dev/null; then echo 'playwright must not be npm-installed' >&2; exit 1; fi

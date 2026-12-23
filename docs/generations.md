@@ -27,7 +27,7 @@ reinstalls on every build as it did before keys existed. The lookups need only
 each is bounded to about ten seconds. The Claude key is the `latest` release,
 which is what the installer installs when no version is given.
 
-The Alpine package upgrade runs after the harness installs and is keyed to the
+The Wolfi package upgrade runs after the harness installs and is keyed to the
 shared refresh token in `config/.harness-refresh`. That token is reused for a
 day; it is minted again when it is missing, invalid, or older than 24 hours, on
 `rebuild --refresh`, and on `--no-cache`. Trust-store and other security fixes

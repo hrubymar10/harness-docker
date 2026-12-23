@@ -5,7 +5,7 @@ set -euo pipefail
 # Usage: install-toolchain-stubs.sh <out-root> <command>...
 # Writes <out-root>/usr/local/lib/harness-docker/toolchain-stub and symlinks each
 # command to it in <out-root>/usr/local/bin, except a command that is already on
-# PATH. A toolchain that came from EXTRA_PACKAGES (an Alpine cargo, say) is left
+# PATH. A toolchain that came from EXTRA_PACKAGES (a Wolfi cargo, say) is left
 # alone: the stub in /usr/local/bin would otherwise hide it.
 
 OUT="${1:?Usage: install-toolchain-stubs.sh <out-root> <command>...}"

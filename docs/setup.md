@@ -57,19 +57,31 @@ container-wide XDG environment; only customized XDG variables are forwarded.
 
 ## Building the image
 
-The Alpine-based image installs Docker tooling, Git, GitHub and GitLab CLIs,
-AWS CLI, Node.js tooling, Python tooling, debuggers, language servers, the
-optional Go and Rust toolchains (see
+The Wolfi-based image installs Docker tooling, Git, GitHub and GitLab CLIs,
+AWS CLI, Node.js 24 LTS tooling, Python tooling, debuggers, language servers,
+the optional Go and Rust toolchains (see
 [Language toolchains](#language-toolchains)), the optional browser/E2E toolchain
 (see [Browser / E2E toolchain](#browser--e2e-toolchain)), and the five supported
 harnesses. Build arguments include `GO_VERSION`, `RUST_VERSION`, `CC_VERSION`, `CODEX_VERSION`, `PI_VERSION`, `VIBE_VERSION`,
-`OPENCODE_VERSION`, and extra Alpine, npm, Go, Cargo, and Python package lists. Pinning
+`OPENCODE_VERSION`, and extra Wolfi, npm, Go, Cargo, and Python package lists. Pinning
 a harness version makes builds reproducible; empty harness-version values select
 the upstream current release, except that Vibe selects the newest release
 installable on the image (see [Mistral Vibe](vibe.md)).
 
+`EXTRA_PACKAGES` takes Wolfi package names, which differ from Alpine's for
+several common tools (see [Migration](migration.md#package-names)).
+
 Extra package lists execute during image build and are trusted inputs. Review
 them as dependency changes before enabling them.
+
+On Wolfi, npm 12 blocks dependency lifecycle scripts by default. The OpenCode
+install therefore passes `--allow-scripts=opencode-ai`; `EXTRA_NPM_PACKAGES`
+installs without that allowlist, so a global package that needs a postinstall
+script to work needs its name allowed in the image build too. A future
+`EXTRA_NPM_ALLOWED_SCRIPTS` build argument could expose that without editing
+the Dockerfile; it is not implemented yet. Packages that work without
+postinstall scripts, including `puppeteer-core` and `playwright-core`, install
+unchanged.
 
 ### Language toolchains
 
@@ -112,8 +124,8 @@ a running generation already has.
 Each toolchain builds in its own Dockerfile stage keyed on its version, so
 switching one on or off, or changing its version, rebuilds only that stage and
 the final copy. Go installs with `scripts/go-install.sh` plus `gopls`. Rust
-installs with `scripts/rust-install.sh` through `rustup-init`, the musl build for
-the architecture from `static.rust-lang.org`, checked against its published
+installs with `scripts/rust-install.sh` through `rustup-init`, the glibc build
+for the architecture from `static.rust-lang.org`, checked against its published
 SHA-256. The toolchain lands in `/usr/local/rustup` and `/usr/local/cargo` on a
 minimal profile with `rustfmt`, `clippy`, and `rust-analyzer`; the container user
 cannot install further toolchains with `rustup`. A project whose
@@ -122,11 +134,12 @@ therefore does not build in the sandbox, because `RUSTUP_HOME` is read-only; set
 `RUST_VERSION` to that pin and rebuild. `EXTRA_GO_PACKAGES` and
 `EXTRA_CARGO_PACKAGES` (`cargo install --locked`) add packages and are errors
 while their toolchain is off. A Rust image also carries `cargo-audit`,
-`cargo-deny`, `cmake`, `perl`, and `sccache` from Alpine's prebuilt packages (none
-depends on
-Alpine's own `rust` or `cargo`, so none shadows the rustup toolchain);
-`cargo-deny` needs `git`, which the base image already has. They are installed
-only when Rust is on.
+`cmake`, `perl`, and `sccache` from Wolfi's prebuilt packages (none depends on
+Wolfi's own `rust` or `cargo`, so none shadows the rustup toolchain), and
+`cargo-deny` from a pinned upstream release stage with per-architecture SHA-256
+checks because Wolfi has no package for it; `cargo-deny` needs `git`, which the
+base image already has. They are installed only when Rust is on. The image also
+carries `shellcheck` from its own pinned upstream release stage, always on.
 
 When a toolchain is off the image carries stub commands instead: `go`, `gofmt`,
 and `gopls`, or `cargo`, `rustc`, `rustup`, `rustfmt`, `cargo-clippy`,
@@ -134,7 +147,7 @@ and `gopls`, or `cargo`, `rustc`, `rustup`, `rustfmt`, `cargo-clippy`,
 `<go|rust> toolchain is not installed in harness-docker; set <GO|RUST>_TOOLCHAIN=yes in config/.env and run harness-docker-ctrl rebuild`
 to stderr and exits 1. The real binaries replace them when the toolchain is on.
 A stub is skipped for a command the image already has, so a toolchain installed
-through `EXTRA_PACKAGES` (an Alpine `cargo`, for example) is left alone when its
+through `EXTRA_PACKAGES` (a Wolfi `cargo`, for example) is left alone when its
 switch is off. The switch is the recommended way to get Go or Rust.
 
 Caches follow the toolchain through a Compose override the controller adds.
@@ -143,12 +156,13 @@ cache directories and mounts them: `${GOPATH}/pkg` at `~/go/pkg` for Go, and
 `registry` and `git` under `${CARGO_HOME:-~/.cargo}` at the same paths for Rust.
 With Rust on it also creates and mounts
 `${SCCACHE_DIR:-~/.cache/sccache}` at the same path, so `sccache` shares one
-compile cache across all sandbox containers and generations. Host builds do
-not share it: on macOS the host rustc targets darwin while the container
-targets linux, and on Linux the container uses a `*-linux-musl` toolchain
-where the host is usually `*-linux-gnu`, so the cache keys never match — but
-a host sccache on Linux defaults to the same `~/.cache/sccache` directory and
-therefore shares this directory and its size cap. The controller sets
+compile cache across all sandbox containers and generations. Host builds on
+macOS do not share it: the host rustc targets darwin while the container
+targets linux. On Linux, the container now uses a `*-linux-gnu` toolchain like
+the host, so matching rustc versions and flags can share entries; different
+versions or flags still produce distinct keys. A host sccache on Linux defaults
+to the same `~/.cache/sccache` directory and therefore shares this directory and
+its size cap. The controller sets
 `RUSTC_WRAPPER=sccache`, `SCCACHE_DIR`, `SCCACHE_CACHE_SIZE`
 (`$SCCACHE_CACHE_SIZE:-20G` caps the cache, after which sccache evicts the
 oldest entries), and `CARGO_INCREMENTAL=0`, because sccache cannot cache
@@ -190,12 +204,14 @@ Node libraries such as Puppeteer or Playwright. It is switched in `config/.env`:
 
 Any other value stops the controller with an error. There is no `auto`: unlike
 Go and Rust there is no host browser to mirror, and `auto` would silently add
-roughly 870 MiB to every image. With `yes` the image carries these Alpine
-packages (versions are whatever the rebuilt `alpine:3.24` repos hold):
+roughly 1.4 GB to every image (measured: 6.3 GB instead of 4.9 GB with only the
+browser toolchain enabled). With `yes` the image carries these Wolfi packages
+(versions are whatever the rebuilt Wolfi repos hold):
 
-- `chromium` and `chromium-swiftshader` — the browser and its software GL, so
-  headless rendering and screenshots work without a GPU;
-- `font-freefont` and `font-noto` — fonts, so rendered text is not tofu; and
+- `chromium` — the browser and its software GL, since SwiftShader is bundled in
+  the Wolfi package, so headless rendering and screenshots work without a GPU;
+- `font-noto-sans-variable`, `font-wqy-microhei`, and `font-noto-emoji` —
+  Latin/Greek/Cyrillic, CJK, and emoji fonts, so rendered text is not tofu; and
 - `ffmpeg` — the CLI for media checks. Chromium already pulls the `libav`
   libraries it needs as dependencies; the CLI itself adds little.
 
@@ -216,11 +232,10 @@ PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
 PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
 ```
 
-With these set, a project's own `npm install` does not download a browser —
-which is just as well, because the browsers Puppeteer and Playwright download
-are glibc-linked and do not run on this musl system; the Alpine Chromium is the
-only working browser here. The full `puppeteer` package then needs no further
-configuration to find the browser:
+With these set, a project's own `npm install` does not download a browser,
+which keeps a second copy out of every project and points it at the shared
+Chromium. The full `puppeteer` package then needs no further configuration to
+find the browser:
 
 ```js
 const puppeteer = require('puppeteer');
@@ -269,8 +284,8 @@ dependencies, and a further global package through `EXTRA_NPM_PACKAGES` should
 be one of the `puppeteer-core`/`playwright-core` variants, not the full
 packages: the full ones download a browser during the image build, which
 installs into the `base` stage where the skip-download variables above do not
-exist yet, and they fetch glibc builds that could not run here anyway. Selenium's
-`chromedriver` is not installed either.
+exist yet and would duplicate the system Chromium. Selenium's `chromedriver` is
+not installed either.
 
 When the toolchain is off the image carries stub commands for `chromium` and
 `chromium-browser` that print

@@ -34,7 +34,7 @@
 
 ## Dependencies
 
-- Do not add, update, or remove Alpine packages, npm packages, Go modules, or
+- Do not add, update, or remove Wolfi packages, npm packages, Go modules, or
   other dependencies without explicit consent.
 - First propose the package and version, why it is needed, and the associated risk.
 

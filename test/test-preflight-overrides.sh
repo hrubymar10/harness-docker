@@ -195,6 +195,15 @@ image_refresh=$(sed -n 's/.*HARNESS_REFRESH=\([0-9][0-9]*\).*/\1/p' "$TMP/image-
 [[ -n "$image_refresh" && "$(cat "$life_root/config/.harness-refresh")" == "$image_refresh" ]]
 if grep -Fq -- '--no-cache' "$TMP/image-default.build"; then exit 1; fi
 
+: > "$MOCK_LOG"
+env "${life_common[@]}" EXTRA_PACKAGES="python3 github-cli" "$life_root/bin/harness-docker-ctrl" build-image > "$TMP/packages.out" 2>&1
+grep -Fq 'Warning: EXTRA_PACKAGES uses names from the former Alpine image: python3 github-cli; see docs/migration.md#package-names.' "$TMP/packages.out"
+
+env "${life_common[@]}" CONTAINER_SHELL=/bin/mksh "$life_root/bin/harness-docker-ctrl" build-image > "$TMP/dropped-shell.out" 2>&1
+grep -Fq "Warning: shell 'mksh' is not available in the Wolfi image; falling back to /bin/bash; see docs/migration.md." "$TMP/dropped-shell.out"
+env "${life_common[@]}" CONTAINER_SHELL=/bin/fish "$life_root/bin/harness-docker-ctrl" build-image > "$TMP/supported-shell.out" 2>&1
+if grep -Fq 'is not available in the Wolfi image' "$TMP/supported-shell.out"; then exit 1; fi
+
 echo invalid > "$life_root/config/.harness-refresh"
 run_build_case image-invalid build-image
 invalid_refresh=$(sed -n 's/.*HARNESS_REFRESH=\([0-9][0-9]*\).*/\1/p' "$TMP/image-invalid.build")

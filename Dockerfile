@@ -1,11 +1,18 @@
-FROM alpine:3.24 AS base
+# Wolfi's latest tag is rolling and carries no version or support promise. Pin
+# the manifest digest explicitly and refresh it deliberately (see
+# docs/security.md); the daily apk upgrade below still picks up package fixes
+# within the pinned base.
+FROM cgr.dev/chainguard/wolfi-base@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc AS base
 
 # ── System packages ──────────────────────────────────────────────
+# Wolfi has no shellcheck or cargo-deny packages (both install from pinned
+# upstream release stages below); it also has no loksh, mksh, oksh, tcsh or yash
+# packages, so those shells are not installed. gcc provides g++ and python-3.14
+# pins the interpreter to the 3.14 ABI.
 RUN apk add --no-cache \
     git \
     make \
     bash \
-    shellcheck \
     ca-certificates \
     curl \
     jq \
@@ -16,33 +23,28 @@ RUN apk add --no-cache \
     poppler-utils \
     procps \
     sudo \
-    g++ \
+    gcc \
     build-base \
     file \
     dash \
     elvish \
     fish \
-    loksh \
-    mksh \
     nushell \
-    oksh \
-    tcsh \
-    yash \
     zsh \
     unzip \
-    github-cli \
+    gh \
     glab \
     shadow \
-    nodejs \
+    nodejs-24 \
     npm \
     docker-cli \
-    docker-cli-compose \
+    docker-compose \
     gosu \
-    python3 \
-    python3-dev \
-    py3-pip \
+    python-3.14 \
+    python-3.14-dev \
+    py3.14-pip \
     socat \
-    aws-cli \
+    aws-cli-2 \
     docker-cli-buildx
 
 # ── Extra user-specified packages (no Dockerfile edit needed) ────────
@@ -143,7 +145,7 @@ RUN set -e; \
       /tmp/install-toolchain-stubs.sh /out cargo rustc rustup rustfmt cargo-clippy clippy-driver rust-analyzer; \
     fi
 
-# The browser/E2E toolchain stage. The Alpine packages are installed in the
+# The browser/E2E toolchain stage. The Wolfi packages are installed in the
 # final stage, where a package set cannot be moved into /out; the stubs for the
 # off state are built here. Like the stubs above, an EXTRA_PACKAGES Chromium is
 # left alone, and switching the toolchain or its packages does not invalidate
@@ -170,6 +172,49 @@ RUN set -e; \
       node -e 'require("/out/usr/local/lib/node_modules/puppeteer-core"); console.log("puppeteer-core ok")'; \
     fi
 
+# ── Upstream release binaries ────────────────────────────────────
+# Wolfi packages cannot supply shellcheck or cargo-deny. Both install from
+# pinned upstream release archives with per-architecture SHA-256 checks in their
+# own stages, so refreshing either version rebuilds only that stage and the
+# final copy. The cargo-deny stage leaves /out empty when Rust is off.
+FROM base AS install-shellcheck
+ARG SHELLCHECK_VERSION=0.12.0
+RUN set -eu; \
+    case "$(uname -m)" in \
+      x86_64) arch=x86_64; sha=11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e ;; \
+      aarch64) arch=aarch64; sha=67c620344c90f87fe229844d537bc45499c9e6bb93efeb136d0ccf05b6f51aed ;; \
+      *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    archive="/tmp/shellcheck-v${SHELLCHECK_VERSION}.linux.${arch}.tar.gz"; \
+    curl -fsSL -o "$archive" \
+      "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.${arch}.tar.gz"; \
+    printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -; \
+    mkdir -p /out/usr/local/bin; \
+    tar -xzf "$archive" -C /tmp; \
+    install -m 0755 "/tmp/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" /out/usr/local/bin/shellcheck; \
+    rm -rf "$archive" "/tmp/shellcheck-v${SHELLCHECK_VERSION}"
+
+FROM base AS install-cargo-deny
+ARG CARGO_DENY_VERSION=0.22.3
+ARG RUST_VERSION=""
+RUN set -eu; \
+    mkdir -p /out/usr/local/bin; \
+    if [ -n "$RUST_VERSION" ]; then \
+      case "$(uname -m)" in \
+        x86_64) arch=x86_64; sha=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c ;; \
+        aarch64) arch=aarch64; sha=7058ed596d0c395c793f8b9da2a5f9c1701bcf80988bead0e3774b30fc15b68d ;; \
+        *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+      esac; \
+      dir="cargo-deny-${CARGO_DENY_VERSION}-${arch}-unknown-linux-musl"; \
+      archive="/tmp/${dir}.tar.gz"; \
+      curl -fsSL -o "$archive" \
+        "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${dir}.tar.gz"; \
+      printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -; \
+      tar -xzf "$archive" -C /tmp; \
+      install -m 0755 "/tmp/${dir}/cargo-deny" /out/usr/local/bin/cargo-deny; \
+      rm -rf "$archive" "/tmp/${dir}"; \
+    fi
+
 # ── Harness installs ─────────────────────────────────────────────
 # Each harness installs in its own stage, keyed by its own <NAME>_REFRESH arg.
 # The launcher sets that arg to the harness's latest upstream version (or, when
@@ -182,10 +227,11 @@ RUN set -e; \
 FROM base AS install-opencode
 ARG OPENCODE_VERSION=""
 ARG OPENCODE_REFRESH=""
+# npm 12 on Wolfi blocks lifecycle scripts unless allowlisted.
 RUN if [ -n "$OPENCODE_VERSION" ]; then \
-      npm install -g --prefix /opt/harness-prefix/opencode "opencode-ai@${OPENCODE_VERSION}"; \
+      npm install -g --prefix /opt/harness-prefix/opencode --allow-scripts=opencode-ai "opencode-ai@${OPENCODE_VERSION}"; \
     else \
-      npm install -g --prefix /opt/harness-prefix/opencode opencode-ai; \
+      npm install -g --prefix /opt/harness-prefix/opencode --allow-scripts=opencode-ai opencode-ai; \
     fi \
     && rm -rf /root/.npm \
     # npm installs every libc and CPU variant; only the one postinstall linked to bin/opencode.exe runs.
@@ -206,8 +252,8 @@ ENV UV_TOOL_DIR=/opt/uv-tools
 ENV UV_TOOL_BIN_DIR=/opt/harness-prefix/vibe/bin
 ENV VIBE_ENABLE_SYSTEM_TRUST_STORE=true
 # Some releases publish only glibc wheels. Refusing to build mistral-vibe from
-# source makes uv pick the newest release that installs on musl, instead of
-# failing on a missing Rust toolchain.
+# source makes uv pick the newest release that installs instead of failing on
+# a missing Rust toolchain.
 RUN if [ -n "$VIBE_VERSION" ]; then \
       uv tool install --no-cache --no-build-package mistral-vibe "mistral-vibe==${VIBE_VERSION}"; \
     else \
@@ -265,29 +311,34 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
 FROM base
 COPY --from=install-go /out/ /
 COPY --from=install-rust /out/ /
+COPY --from=install-shellcheck /out/ /
+COPY --from=install-cargo-deny /out/ /
 # The global puppeteer-core lands in /out/usr/local/lib/node_modules; COPY of a
 # directory merges, so the global modules from `base` (typescript, pyright and
 # any EXTRA_NPM_PACKAGES) are preserved, not replaced.
 COPY --from=install-browser /out/ /
-# Rust comes with cargo-audit, cargo-deny, cmake and sccache from Alpine, which
-# ship prebuilt binaries and do not depend on Alpine's own rust or cargo, so
-# they never shadow the rustup toolchain. cargo-deny needs git, which base has.
-# perl is there for build scripts such as openssl-src that run perl's Configure.
+# With Rust on, the image adds cargo-audit, cmake, perl and sccache from Wolfi,
+# which ship prebuilt binaries and do not depend on Wolfi's own rust or cargo,
+# so they never shadow the rustup toolchain. cargo-deny comes from its pinned
+# upstream stage because Wolfi has no package for it. perl is there for build
+# scripts such as openssl-src that run perl's Configure.
 ARG RUST_VERSION=""
-RUN if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cargo-deny cmake perl sccache; fi
+RUN if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cmake perl sccache; fi
 ENV RUSTUP_HOME=/usr/local/rustup
-# The browser/E2E toolchain comes as Alpine packages: headless Chromium with
-# software GL (swiftshader), fonts so rendered text is not tofu, and the ffmpeg
-# CLI for media checks; chromium already pulls the libav libraries. The driver
-# environment variables are added to the container by the controller's compose
-# override, only when the toolchain is on: an always-set but empty
-# PUPPETEER_EXECUTABLE_PATH would override a project's own .puppeteerrc, so
-# with the toolchain off the image sets none of them. Playwright selects the
-# system Chromium through `executablePath` because it has no executable-path
-# variable of its own (see docs/setup.md).
+# The browser/E2E toolchain comes as Wolfi packages: headless Chromium with
+# software GL (SwiftShader is bundled in the chromium package), fonts covering
+# Latin/Greek/Cyrillic (font-noto-sans-variable), CJK (font-wqy-microhei) and
+# emoji (font-noto-emoji) so rendered text is not tofu, and the ffmpeg CLI for
+# media checks; chromium already pulls the libav libraries. The driver
+# environment variables are added to the
+# container by the controller's compose override, only when the toolchain is
+# on: an always-set but empty PUPPETEER_EXECUTABLE_PATH would override a
+# project's own .puppeteerrc, so with the toolchain off the image sets none of
+# them. Playwright selects the system Chromium through `executablePath` because
+# it has no executable-path variable of its own (see docs/setup.md).
 ARG E2E_BROWSER_TOOLCHAIN=""
 ENV E2E_BROWSER_TOOLCHAIN="${E2E_BROWSER_TOOLCHAIN}"
-RUN if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then apk add --no-cache chromium chromium-swiftshader font-freefont font-noto ffmpeg; fi
+RUN if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then apk add --no-cache chromium font-noto-sans-variable font-wqy-microhei font-noto-emoji ffmpeg; fi
 COPY --from=install-opencode /opt/harness-prefix/opencode/ /usr/local/
 COPY --from=install-pi /opt/harness-prefix/pi/ /usr/local/
 COPY --from=install-codex /opt/harness-prefix/codex/ /usr/local/
@@ -301,7 +352,7 @@ ENV VIBE_ENABLE_SYSTEM_TRUST_STORE=true
 ENV DISABLE_AUTOUPDATER=1
 ARG VIBE_VERSION=""
 
-# ── Alpine package updates ──────────────────────────────────────
+# ── Wolfi package updates ───────────────────────────────────────
 # `apk add` does not upgrade a package that a cached layer above already holds,
 # so trust-store and other security fixes would otherwise wait for a --no-cache
 # build. HARNESS_REFRESH changes at most once a day, on `rebuild --refresh`, and
