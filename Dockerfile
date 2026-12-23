@@ -89,16 +89,19 @@ RUN mkdir -p "$(dirname ${HOST_HOME})" \
 ENV HOST_UID="${HOST_UID}" HOST_USER="${HOST_USER}" HOST_HOME="${HOST_HOME}"
 
 # ── Useful language tooling (LSP servers) ──────────────────────────
-# Every npm install removes /root/.npm in its own RUN. In this stage a download
-# cache left in a layer ships in the image even when a later layer deletes it;
-# in the harness stages below it would only bloat the build cache.
+# Every npm install removes /root/.npm in its own RUN and deletes source maps
+# in the same layer. In this stage a download cache or map left in a layer ships
+# in the image even when a later layer deletes it; in the harness stages below
+# it would only bloat the build cache.
 RUN npm install -g typescript typescript-language-server pyright \
-    && rm -rf /root/.npm
+    && rm -rf /root/.npm \
+    && find /usr/local/lib/node_modules -type f -name '*.map' -delete
 
 # ── Extra user-specified npm packages (no Dockerfile edit needed) ──
 ARG EXTRA_NPM_PACKAGES=""
 RUN if [ -n "$EXTRA_NPM_PACKAGES" ]; then \
-      npm install -g $EXTRA_NPM_PACKAGES && rm -rf /root/.npm; \
+      npm install -g $EXTRA_NPM_PACKAGES && rm -rf /root/.npm \
+        && find /usr/local/lib/node_modules -type f -name '*.map' -delete; \
     fi
 
 ENV NODE_PATH=/usr/local/lib/node_modules
@@ -177,7 +180,8 @@ RUN set -e; \
     fi; \
     if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then \
       npm install -g --ignore-scripts --prefix /out/usr/local puppeteer-core \
-        && rm -rf /root/.npm; \
+        && rm -rf /root/.npm \
+        && find /out/usr/local/lib/node_modules -type f -name '*.map' -delete; \
       node -e 'require("/out/usr/local/lib/node_modules/puppeteer-core"); console.log("puppeteer-core ok")'; \
     fi
 
@@ -249,6 +253,7 @@ RUN if [ -n "$OPENCODE_VERSION" ]; then \
          [ "$platform_package/bin/opencode" -ef "$opencode_package/bin/opencode.exe" ] \
            || rm -rf "$platform_package"; \
        done \
+    && find "$opencode_package" -type f -name '*.map' -delete \
     && /opt/harness-prefix/opencode/bin/opencode --version
 
 # Vibe verifies TLS against the certifi bundle in its own environment, which
@@ -283,6 +288,18 @@ RUN if [ -n "$PI_VERSION" ]; then \
     # Older pi releases shrinkwrap esbuild for every platform; only this one
     # runs. Newer releases no longer ship esbuild at all, so skip the prune.
     && pi_package=/opt/harness-prefix/pi/lib/node_modules/@earendil-works/pi-coding-agent \
+    # Source maps and dependency docs and tests are not runtime input; pi's own
+    # docs/ and examples/ are read at runtime by its system prompt and auth guidance.
+    && find "$pi_package" -type f -name '*.map' -delete \
+    && rm -rf \
+         "$pi_package/node_modules/undici/docs" \
+         "$pi_package/node_modules/gaxios/build/cjs/test" \
+         "$pi_package/node_modules/gaxios/build/esm/test" \
+         "$pi_package/node_modules/isexe/test" \
+         "$pi_package/node_modules/proper-lockfile/node_modules/retry/test" \
+    && if [ -d "$pi_package/node_modules/@protobufjs" ]; then \
+         find "$pi_package/node_modules/@protobufjs" -mindepth 2 -maxdepth 2 -type d -name tests -exec rm -rf {} +; \
+       fi \
     && if [ -d "$pi_package/node_modules/@esbuild" ]; then \
          esbuild_platform=$(node -p 'process.platform + "-" + process.arch') \
          && test -d "$pi_package/node_modules/@esbuild/$esbuild_platform" \
@@ -300,6 +317,9 @@ RUN if [ -n "$CODEX_VERSION" ]; then \
       npm install -g --prefix /opt/harness-prefix/codex @openai/codex; \
     fi \
     && rm -rf /root/.npm \
+    && find /opt/harness-prefix/codex/lib/node_modules -type f -name '*.map' -delete \
+    && voice_host=$(find /opt/harness-prefix/codex/lib/node_modules -type f -name codex-voice-host -print -quit) \
+    && if [ -n "$voice_host" ]; then strip --strip-unneeded "$voice_host"; fi \
     && vendored_rg=$(find /opt/harness-prefix/codex/lib/node_modules -type f -path '*/codex-path/rg' -print -quit) \
     && test -n "$vendored_rg" \
     && ln -sf /usr/bin/rg "$vendored_rg" \

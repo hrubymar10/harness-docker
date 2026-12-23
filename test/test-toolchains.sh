@@ -375,6 +375,9 @@ grep -Fq 'COPY --from=install-cargo-deny /out/ /' "$ROOT/Dockerfile"
 # The prune helper runs in the same RUN as each apk transaction: base, daily
 # upgrade, Rust extras, and browser packages.
 if [ "$(grep -Fc '&& sh /usr/local/lib/harness-docker/prune-wolfi-image.sh' "$ROOT/Dockerfile")" -ne 4 ]; then echo 'prune helper must run in all four apk layers' >&2; exit 1; fi
+# pi reads its own docs/ and examples/ at runtime; only dependency docs and
+# tests may be pruned.
+if grep -Fq '"$pi_package/docs"' "$ROOT/Dockerfile" || grep -Fq '"$pi_package/examples"' "$ROOT/Dockerfile"; then echo 'pi runtime docs/examples must not be deleted' >&2; exit 1; fi
 # The browser packages come only with the browser toolchain on, as Wolfi
 # packages. With the toolchain on, a global puppeteer-core installs in the
 # browser stage into /out: scripts only, so no browser download and no
