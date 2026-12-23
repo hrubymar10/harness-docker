@@ -157,7 +157,12 @@ GPG_KEY_DIR="/run/gpg-keys"
 if compgen -G "$GPG_KEY_DIR"/*.asc >/dev/null 2>&1 || \
    compgen -G "$GPG_KEY_DIR"/*.gpg >/dev/null 2>&1; then
   GNUPG_DIR="$HOST_HOME/.gnupg"
-  gosu "$HOST_USER" mkdir -p "$GNUPG_DIR"
+  # gpg warns about a homedir that is readable by others ("unsafe permissions
+  # on homedir" on every signature), so the directory is created with 0700;
+  # an existing directory gets its mode and owner set to what gpg wants, and a
+  # root-owned one (as from a mount landing on the parent) is repaired too —
+  # which a run as the user could not do.
+  install -d -m 700 -o "$HOST_USER" -g "$HOST_USER" "$GNUPG_DIR"
   echo "allow-loopback-pinentry" > "$GNUPG_DIR/gpg-agent.conf"
   echo "pinentry-mode loopback"  > "$GNUPG_DIR/gpg.conf"
   chown "$HOST_USER:$HOST_USER" "$GNUPG_DIR/gpg-agent.conf" "$GNUPG_DIR/gpg.conf"
