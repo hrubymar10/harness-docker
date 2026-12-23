@@ -12,7 +12,10 @@ FROM cgr.dev/chainguard/wolfi-base@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7
 # empty meta package: install gpg, gpg-agent and their gnupg-gpgconf dependency
 # directly. openssh-client has no ssh-keygen or ssh-keyscan on Wolfi; those are
 # separate packages. Wolfi does not pull tzdata in transitively; install it so
-# zoneinfo lookups work.
+# zoneinfo lookups work. Restore the Alpine-era tools that Wolfi's busybox and
+# base lack (patch, wget, nc, ip, ifconfig/route, nslookup, ldd/getent/getconf,
+# pinentry, fontconfig), and add common CLI tools that were in neither base
+# (zstd, htop, vim, nano, strace, rsync, sqlite, gettext-envsubst).
 # Wolfi packages ship debug symbols in static archives and in the large
 # installed binaries plus docs and locales the image never needs. The shared
 # prune script runs in the same layer as each apk transaction (base packages,
@@ -27,12 +30,21 @@ RUN apk add --no-cache \
     ca-certificates \
     tzdata \
     curl \
+    wget \
+    patch \
+    netcat-openbsd \
+    iproute2 \
+    net-tools \
+    bind-tools \
+    posix-libc-utils \
     jq \
     ripgrep \
     fd \
+    fontconfig \
     gpg \
     gpg-agent \
     gnupg-gpgconf \
+    pinentry \
     openssh-client \
     openssh-keygen \
     openssh-keyscan \
@@ -48,6 +60,14 @@ RUN apk add --no-cache \
     nushell \
     zsh \
     unzip \
+    zstd \
+    htop \
+    vim \
+    nano \
+    strace \
+    rsync \
+    sqlite \
+    gettext-envsubst \
     gh \
     glab \
     shadow \
@@ -65,7 +85,7 @@ RUN apk add --no-cache \
     && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh
 
 RUN docker compose version && docker buildx version
-RUN for c in git make bash curl jq rg fd gpg gpg2 gpg-agent gpgconf ssh ssh-add ssh-agent scp sftp ssh-keygen ssh-keyscan pdftotext ps sudo gcc g++ cc file dash elvish fish nu zsh unzip gh glab useradd node npm docker gosu python3 pip3 socat aws; do command -v "$c" >/dev/null || { echo "missing $c"; exit 1; }; done
+RUN for c in git make bash curl jq rg fd gpg gpg2 gpg-agent gpgconf ssh ssh-add ssh-agent scp sftp ssh-keygen ssh-keyscan pdftotext ps sudo gcc g++ cc file dash elvish fish nu zsh unzip patch wget nc ip ifconfig nslookup dig ldd getent getconf pinentry fc-list zstd htop vim nano strace rsync sqlite3 envsubst gh glab useradd node npm docker gosu python3 pip3 socat aws; do command -v "$c" >/dev/null || { echo "missing $c"; exit 1; }; done
 RUN test -f /usr/share/zoneinfo/Europe/Prague
 
 # ── Extra user-specified packages (no Dockerfile edit needed) ────────

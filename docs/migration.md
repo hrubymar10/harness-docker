@@ -20,12 +20,19 @@ commands use Wolfi package names. Common differences from Alpine:
 | `gnupg` | `gpg`, `gpg-agent` (with `gnupg-gpgconf`) |
 | `ssh-keygen` (from `openssh-client`) | `openssh-keygen` |
 | `ssh-keyscan` (from `openssh-client`) | `openssh-keyscan` |
+| `musl-utils` (`getent`, `getconf`, `ldd`) | `posix-libc-utils` |
+| busybox applets (`wget`, `nc`, `ip`, `ifconfig`, `nslookup`) | `wget`, `netcat-openbsd`, `iproute2`, `net-tools`, `bind-tools` |
 
 On Wolfi `gnupg` is an empty meta package; `gpg` and `gpg-agent` provide the
 signing commands and pull in `gnupg-gpgconf`. `openssh-client` does not contain
 `ssh-keygen` or `ssh-keyscan`, so those commands come from `openssh-keygen` and
 `openssh-keyscan`. `dirmngr` is not installed by default; add `gnupg-dirmngr`
 to `EXTRA_PACKAGES` if you need keyserver or WKD lookups.
+
+The base image restores the common tools from the Alpine-era image, including
+`patch`, `wget`, `nc`, `ip`, `ifconfig`/`route`, `nslookup`/`dig`,
+`ldd`/`getent`/`getconf`, `pinentry`, and the `fc-*` font tools. It also adds
+`zstd`, `htop`, `vim`, `nano`, `strace`, `rsync`, `sqlite3`, and `envsubst`.
 
 Wolfi does not pull `tzdata` in transitively; the image installs it explicitly
 so `/usr/share/zoneinfo` and Python `zoneinfo` lookups such as `Europe/Prague`
