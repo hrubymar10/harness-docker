@@ -820,6 +820,7 @@ _harness_main() {
     # the command from the variable, by name only, never from an argument.
     docker_flags=()
     launch_flags=()
+    binary_env=()
     set --
     command_env=(-e HARNESS_DOCKER_RUN_COMMAND)
     exec_dir="$command_workdir"

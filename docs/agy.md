@@ -40,8 +40,8 @@ instead of hanging.
 
 Antigravity CLI keeps its configuration, MCP servers, and conversation
 databases under `~/.gemini`. It offers no environment variable to relocate
-that directory, so harness-docker mounts the host's `$HOME/.gemini` read-write
-at the same path in the container. That directory is shared with a host
+that directory, so harness-docker mounts the host's `$HOST_HOME/.gemini`
+(default `$HOME/.gemini`) read-write at the same path in the container. That directory is shared with a host
 `gemini` CLI, which reads the same path, so state written by one is visible to
 the other. There is no override variable for it; only the path itself is
 fixed.

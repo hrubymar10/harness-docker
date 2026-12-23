@@ -442,6 +442,11 @@ out=$(env -i PATH="$TMP/session-shadow:/usr/bin:/bin:$TMP/session-bin" HARNESS_B
 [[ "$out" == "$TMP/session-bin/agy-pinned" ]]
 out=$(env -i PATH="$TMP/session-shadow:/usr/bin:/bin:$TMP/session-bin" "$TMP/session-bin/agy-session" </dev/null)
 [[ "$out" == SHADOW ]]
+# A command run replaces the harness and gets the narrower documented
+# environment: it never sees HARNESS_BINARY, even though the launcher's
+# harness session would.
+out=$(env -i PATH="$TMP/session-shadow:/usr/bin:/bin:$TMP/session-bin" HARNESS_BINARY="$TMP/session-bin/agy-pinned" HARNESS_DOCKER_RUN_COMMAND='printf %s "${HARNESS_BINARY-unset}"' "$TMP/session-bin/agy-session" </dev/null)
+[[ "$out" == unset ]]
 # A login shell may rebuild PATH (as /etc/profile can) and the profile script restores the prefix once.
 printf 'PATH=/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n' > "$TMP/etc-profile"
 for login in 'sh -l' 'bash -l'; do
@@ -463,4 +468,10 @@ MOUNT="$TMP/work"
 (cd "$TMP/work/project"; python3 "$TEST_CODE_ROOT/test/pty-run.py" "$ROOT/bin/codex-docker" --version >/dev/null)
 grep -q 'exec -i -t ' "$LOG"
 grep -q 'cid-pinned codex-session' "$LOG"
+# A command run gets the narrower documented environment: the launcher passes
+# no HARNESS_BINARY to it, while the harness session above receives one.
+: > "$LOG"
+(cd "$TMP/work/project"; HARNESS_DOCKER_RUN_COMMAND='true' "$ROOT/bin/agy-docker" >/dev/null)
+grep -Fq -- '-e HARNESS_DOCKER_RUN_COMMAND ' "$LOG"
+if grep -Fq -- '-e HARNESS_BINARY=' "$LOG"; then fail "$LINENO" 'a command run received HARNESS_BINARY'; fi
 echo 'shared launchers: ok'

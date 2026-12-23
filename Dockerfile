@@ -526,7 +526,12 @@ RUN set -eu; \
       printf 'vibe.latest=%s\n' "$vibe_latest" >> "$manifest"; \
     fi; \
     agy_installed=$(sed -n 's/^agy=//p' "$manifest"); \
-    agy_latest=$(curl -fsS --max-time 10 https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json 2>/dev/null \
+    case "$(uname -m)" in \
+      x86_64) agy_manifest=linux_amd64 ;; \
+      aarch64) agy_manifest=linux_arm64 ;; \
+      *) agy_manifest= ;; \
+    esac; \
+    agy_latest=$(curl -fsS --max-time 10 "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${agy_manifest}.json" 2>/dev/null \
       | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])' 2>/dev/null || true); \
     if [ -n "$agy_installed" ] && [ "$agy_installed" != unknown ] && [ -n "$agy_latest" ] \
       && [ "$agy_installed" != "$agy_latest" ]; then \
