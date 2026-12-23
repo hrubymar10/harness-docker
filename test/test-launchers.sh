@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 exec </dev/null
+fail() { echo "test-launchers failed at line $1: $2" >&2; exit 1; }
+trap 'rc=$?; echo "test-launchers failed at line $LINENO: $BASH_COMMAND (status $rc)" >&2' ERR
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_CODE_ROOT="$ROOT"
 source "$ROOT/test/bounded-wait.sh"
@@ -8,7 +10,14 @@ TMP=$(mktemp -d); source "$ROOT/test/fixture-root.sh"; make_fixture_root
 POINTER="$ROOT/config/.current-generation"
 ENV_FILE="$ROOT/config/.env"
 restore() {
+  local i
   ps -eo pid=,command= 2>/dev/null | awk -v mock="$TMP/bin/socat" '$3 == mock {print $1}' | xargs kill 2>/dev/null || true
+  pkill -KILL -f "$TMP/checkout" 2>/dev/null || true
+  pkill -KILL -f "$TMP/relay-home" 2>/dev/null || true
+  for ((i = 0; i < 50; i++)); do
+    pgrep -f "$TMP/" >/dev/null 2>&1 || break
+    sleep 0.05
+  done
   rm -rf "$TMP"
 }
 trap restore EXIT
@@ -78,7 +87,7 @@ done
 : > "$LOG"
 (cd "$TMP/work/project"; CLAUDE_LAUNCH_FLAGS='--permission-mode auto --settings /etc/claude/hooks.json' "$ROOT/bin/claude-docker" --version >/dev/null)
 grep -q 'cid-pinned claude-session --permission-mode auto --settings /etc/claude/hooks.json --version' "$LOG"
-if grep -q -- '--dangerously-skip-permissions' "$LOG"; then exit 1; fi
+if grep -q -- '--dangerously-skip-permissions' "$LOG"; then fail "$LINENO" 'default Claude flags leaked into the log'; fi
 
 # The terminal's identity crosses into the container only when the host has one.
 : > "$LOG"
@@ -86,7 +95,7 @@ if grep -q -- '--dangerously-skip-permissions' "$LOG"; then exit 1; fi
 grep -q -- '-e TERM_PROGRAM=iTerm.app -e TERM_PROGRAM_VERSION=3.7.3 -e LC_TERMINAL=iTerm2 -e LC_TERMINAL_VERSION=3.7.3 -e ' "$LOG"
 : > "$LOG"
 (cd "$TMP/work/project"; env -u TERM_PROGRAM -u TERM_PROGRAM_VERSION -u LC_TERMINAL -u LC_TERMINAL_VERSION "$ROOT/bin/claude-docker" --version >/dev/null)
-if grep -q -- 'TERM_PROGRAM\|LC_TERMINAL' "$LOG"; then exit 1; fi
+if grep -q -- 'TERM_PROGRAM\|LC_TERMINAL' "$LOG"; then fail "$LINENO" 'terminal identity leaked without a terminal environment'; fi
 : > "$LOG"
 (cd "$TMP/work/project"; VIBE_LAUNCH_FLAGS='' "$ROOT/bin/vibe-docker" --version >/dev/null)
 grep -q 'cid-pinned vibe-session --version' "$LOG"
@@ -98,7 +107,7 @@ printf 'VIBE_LAUNCH_FLAGS=--yolo\n' > "$ENV_FILE"
 : > "$LOG"
 (cd "$TMP/work/project"; VIBE_LAUNCH_FLAGS='' "$ROOT/bin/vibe-docker" --version >/dev/null)
 grep -q 'cid-pinned vibe-session --version' "$LOG"
-if grep -q -- '--yolo' "$LOG"; then exit 1; fi
+if grep -q -- '--yolo' "$LOG"; then fail "$LINENO" 'config/.env launch flags overrode the caller flags'; fi
 rm -f "$ENV_FILE"
 
 # The feature probe starts nothing (the codex one only reads the container's configuration); a launcher without it would run the harness.
@@ -114,21 +123,21 @@ rm -f "$ENV_FILE"
 (cd "$TMP/work/project"; MOCK_CODEX_HOME=/abs/.codex HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$TMP/out" 2>"$TMP/err")
 [[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nrun_command_forward_env\nturn_activity\nsession_end_report\npath_prepend\ncodex_home_shared\ncodex_home=/abs/.codex' ]]
 [[ ! -s "$TMP/err" ]]
-if grep -q '^exec ' "$LOG"; then exit 1; fi
+if grep -q '^exec ' "$LOG"; then fail "$LINENO" 'unexpected docker exec in the log'; fi
 # The codex_home line needs a running container and an absolute CODEX_HOME; otherwise the probe stays quiet and succeeds.
 for case_env in 'MOCK_STATUS=exited MOCK_CODEX_HOME=/abs/.codex' 'MOCK_INSPECT_FAIL=1 MOCK_CODEX_HOME=/abs/.codex' 'MOCK_CODEX_HOME=relative/.codex' 'MOCK_CODEX_HOME=' 'MOCK_UNSET=1'; do
   : > "$LOG"
   (cd "$TMP/work/project"; env $case_env HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$TMP/out" 2>"$TMP/err")
   [[ "$(cat "$TMP/out")" == $'forward_env\nstop_on_signal\nrun_command\nrun_command_forward_env\nturn_activity\nsession_end_report\npath_prepend\ncodex_home_shared' ]]
   [[ ! -s "$TMP/err" ]]
-  if grep -q '^exec ' "$LOG"; then exit 1; fi
+  if grep -q '^exec ' "$LOG"; then fail "$LINENO" 'unexpected docker exec in the log'; fi
 done
 # HARNESS_DOCKER_CONTAINER selects the container the same way a session does.
 : > "$LOG"
 (cd "$TMP/work/project"; HARNESS_DOCKER_CONTAINER=other-cid MOCK_CODEX_HOME=/abs/.codex HARNESS_DOCKER_PRINT_FEATURES=1 "$ROOT/bin/codex-docker" --version > "$TMP/out")
 [[ "$(tail -n 1 "$TMP/out")" == codex_home=/abs/.codex ]]
 grep -q 'inspect .*other-cid' "$LOG"
-if grep -q '^exec ' "$LOG"; then exit 1; fi
+if grep -q '^exec ' "$LOG"; then fail "$LINENO" 'unexpected docker exec in the log'; fi
 : > "$LOG"
 (cd "$TMP/work/project"; HARNESS_DOCKER_PRINT_FEATURES=0 "$ROOT/bin/opencode-docker" --version >/dev/null)
 grep -q 'exec ' "$LOG"
@@ -139,7 +148,7 @@ secret='Bearer aak_secret_value_never_in_argv'
 (cd "$TMP/work/project"; OPENCODE_DB=/mirrored/state/opencode.db OPENCODE_CONFIG_CONTENT="$secret" OPENCODE_LAUNCH_FLAGS='' \
   HARNESS_DOCKER_FORWARD_ENV='OPENCODE_DB, OPENCODE_CONFIG_CONTENT,NOT_SET_ON_THE_HOST' "$ROOT/bin/opencode-docker" run --pure >/dev/null)
 grep -Eq -- ' -e OPENCODE_DB -e OPENCODE_CONFIG_CONTENT -e OPENCODE_SESSION_ID=.* cid-pinned opencode-session run --pure' "$LOG"
-if grep -Eq -- 'aak_secret|/mirrored/state|NOT_SET_ON_THE_HOST|--auto' "$LOG"; then exit 1; fi
+if grep -Eq -- 'aak_secret|/mirrored/state|NOT_SET_ON_THE_HOST|--auto' "$LOG"; then fail "$LINENO" 'forwarded variables leaked their value or unlisted state'; fi
 # The list can also come from config/.env, like the launch flags.
 printf 'HARNESS_DOCKER_FORWARD_ENV=OPENCODE_DB\n' > "$ENV_FILE"
 : > "$LOG"
@@ -149,13 +158,13 @@ rm -f "$ENV_FILE"
 # Nothing is forwarded unless it is listed.
 : > "$LOG"
 (cd "$TMP/work/project"; OPENCODE_DB=/mirrored/state/opencode.db "$ROOT/bin/opencode-docker" --version >/dev/null)
-if grep -q -- 'OPENCODE_DB' "$LOG"; then exit 1; fi
+if grep -q -- 'OPENCODE_DB' "$LOG"; then fail "$LINENO" 'OPENCODE_DB was forwarded without being listed'; fi
 # A list that names something that is not a variable, or something the launcher or the container's start depends on, fails before Docker.
 # A file in the working directory that is named like a variable proves a pattern is refused as written, not expanded into it.
 : > "$TMP/work/project/GLOBBED"
 for bad in 'CLAUDE_CONFIG_DIR' 'CODEX_HOME' 'BAD-NAME' '*' 'GLOB*' '?LOBBED' 'GLOBBE[D]' 'PATH' 'OPENCODE_SESSION_ID' 'HARNESS_DOCKER_USER' 'LD_PRELOAD' 'DOCKER_HOST' 'HOME' 'SSH_AUTH_SOCK' '1BAD'; do
   : > "$LOG"
-  if (cd "$TMP/work/project"; GLOBBED=value HARNESS_DOCKER_FORWARD_ENV="$bad" "$ROOT/bin/opencode-docker" --version >/dev/null 2>"$TMP/err"); then echo "forwarding '$bad' was allowed" >&2; exit 1; fi
+  if (cd "$TMP/work/project"; GLOBBED=value HARNESS_DOCKER_FORWARD_ENV="$bad" "$ROOT/bin/opencode-docker" --version >/dev/null 2>"$TMP/err"); then fail "$LINENO" "forwarding '$bad' was allowed"; fi
   grep -q 'HARNESS_DOCKER_FORWARD_ENV' "$TMP/err"
   [[ ! -s "$LOG" ]]
 done
@@ -175,7 +184,7 @@ grep -q -- ' -e GLOBBED -e OPENCODE_DB -e OPENCODE_SESSION_ID=' "$LOG"
 rm -f "$TMP/work/project/GLOBBED"
 too_many=$(printf 'V%s ' $(seq 1 65))
 : > "$LOG"
-if (cd "$TMP/work/project"; HARNESS_DOCKER_FORWARD_ENV="$too_many" "$ROOT/bin/opencode-docker" --version >/dev/null 2>"$TMP/err"); then exit 1; fi
+if (cd "$TMP/work/project"; HARNESS_DOCKER_FORWARD_ENV="$too_many" "$ROOT/bin/opencode-docker" --version >/dev/null 2>"$TMP/err"); then fail "$LINENO" 'more than 64 forwarded names were accepted'; fi
 grep -q 'at most 64' "$TMP/err"
 [[ ! -s "$LOG" ]]
 
@@ -206,6 +215,7 @@ export SOCAT_LOG="$TMP/socat.log" SOCAT_LOCK_DIR="$TMP/socat-locks" MOCK_RELAY_P
 relay_home="$TMP/relay-home"; mkdir -p "$relay_home"; PID_FILE="$relay_home/.harness-docker-ssh-relay.pid"
 AGENT_SOCK="$TMP/agent.sock"
 socat_lines() { wc -l < "$SOCAT_LOG" | tr -d ' '; }
+live_relays() { ps -eo pid=,command= | awk -v mock="$TMP/bin/socat" '$3 == mock {print $1}'; }
 wait_for() { local i; for ((i = 0; i < 300; i++)); do eval "$1" && return 0; sleep 0.1; done; echo "timed out waiting for: $1" >&2; return 1; }
 launch() { (cd "$TMP/work/project"; HOME="$relay_home" SSH_AUTH_SOCK="$AGENT_SOCK" "$ROOT/bin/pi-docker" --version); }
 relay_line() { printf 'TCP-LISTEN:%s,fork,reuseaddr,bind=127.0.0.1 UNIX-CONNECT:%s' "$1" "$2"; }
@@ -297,16 +307,19 @@ kill "$relay_pid"; wait_for '! kill -0 "$relay_pid" 2>/dev/null'
 launch >/dev/null & first=$!; launch >/dev/null & second=$!; wait_bounded 15 "$first"; wait_bounded 15 "$second"
 wait_for '[[ "$(socat_lines)" == 5 ]]'
 wait_for '[[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null'
-sleep 0.5; [[ "$(socat_lines)" == 5 ]]
+wait_for '! pgrep -f "$TMP/relay-home" >/dev/null 2>&1'
 relay_pid=$(cat "$PID_FILE")
-live_relays=$(ps -eo pid=,command= | awk -v mock="$TMP/bin/socat" '$3 == mock {print $1}')
-[[ "$live_relays" == "$relay_pid" ]]
-if compgen -G "$PID_FILE.*" >/dev/null; then exit 1; fi
+wait_for '[[ "$(live_relays)" == "$relay_pid" ]]'
+sleep 0.5
+if [[ "$(socat_lines)" != 5 || "$(live_relays)" != "$relay_pid" ]]; then
+  fail "$LINENO" "after racing launches: lines=$(socat_lines) live=$(live_relays) expected=$relay_pid"
+fi
+if compgen -G "$PID_FILE.*" >/dev/null; then fail "$LINENO" 'a losing relay left its temporary pidfile behind'; fi
 
 # A port served by another process is reused, quietly, and never recorded.
 kill "$relay_pid"; wait_for '! kill -0 "$relay_pid" 2>/dev/null'; rm -f "$PID_FILE"
 LSOF_PORT_SERVED=1 launch > "$TMP/reuse.out" 2>&1; sleep 0.3
-if grep -q 'already served' "$TMP/reuse.out"; then exit 1; fi
+if grep -q 'already served' "$TMP/reuse.out"; then fail "$LINENO" 'a launcher warned about a relay port served elsewhere'; fi
 [[ "$(socat_lines)" == 5 && ! -f "$PID_FILE" ]]
 
 # The launcher heals on the port the container was started with.
@@ -328,10 +341,10 @@ mkdir -p "$project/shims" "$TMP/work/outside"
 ln -s "$TMP/work/outside" "$project/escape"
 : > "$LOG"
 (cd "$project"; "$ROOT/bin/claude-docker" --version >/dev/null)
-if grep -q 'PATH_PREPEND' "$LOG"; then exit 1; fi
+if grep -q 'PATH_PREPEND' "$LOG"; then fail "$LINENO" 'PATH_PREPEND reached a launcher that should ignore it'; fi
 : > "$LOG"
 (cd "$project"; HARNESS_DOCKER_PATH_PREPEND='' "$ROOT/bin/claude-docker" --version >/dev/null)
-if grep -q 'PATH_PREPEND' "$LOG"; then exit 1; fi
+if grep -q 'PATH_PREPEND' "$LOG"; then fail "$LINENO" 'PATH_PREPEND reached a launcher that should ignore it'; fi
 for prepend in "$project/shims" "$project/shims/../shims" "$project"; do
   : > "$LOG"
   (cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$prepend" "$ROOT/bin/claude-docker" --version >/dev/null)
@@ -352,7 +365,7 @@ grep -Fq -- " -e HARNESS_DOCKER_PATH_PREPEND=$project/shims " "$LOG"
 printf 'HARNESS_DOCKER_PATH_PREPEND=%s\n' "$project/shims" > "$ENV_FILE"
 : > "$LOG"
 (cd "$project"; "$ROOT/bin/claude-docker" --version >/dev/null)
-if grep -q 'PATH_PREPEND' "$LOG"; then exit 1; fi
+if grep -q 'PATH_PREPEND' "$LOG"; then fail "$LINENO" 'PATH_PREPEND reached a launcher that should ignore it'; fi
 # Nor does it enter the launcher's own environment, which `docker` inherits.
 : > "$TMP/envlog"
 (cd "$project"; ENVLOG="$TMP/envlog" "$ROOT/bin/claude-docker" --version >/dev/null)
@@ -360,13 +373,13 @@ if grep -q 'PATH_PREPEND' "$LOG"; then exit 1; fi
 rm -f "$ENV_FILE"
 for bad in relative/shims "$project/missing" "$TMP/work/outside" "$project/../outside" "$project/escape" "$project/shims/../../outside" "$TMP/work"; do
   : > "$LOG"
-  if (cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$bad" "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err"); then exit 1; fi
+  if (cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$bad" "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err"); then fail "$LINENO" "PATH_PREPEND '$bad' was accepted"; fi
   grep -Fq "HARNESS_DOCKER_PATH_PREPEND '$bad'" "$TMP/err"
-  if grep -q '^exec ' "$LOG"; then exit 1; fi
+  if grep -q '^exec ' "$LOG"; then fail "$LINENO" 'unexpected docker exec in the log'; fi
 done
 # A ':' would split the entry; a container from before the variable still starts, with a warning and the prefix applied around the wrapper.
 : > "$LOG"
-if (cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$project/a:b" "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err"); then exit 1; fi
+if (cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$project/a:b" "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err"); then fail "$LINENO" 'a colon in PATH_PREPEND was accepted'; fi
 grep -Fq "may not contain ':'" "$TMP/err"
 : > "$LOG"
 (cd "$project"; MOCK_OLD_WRAPPER=1 HARNESS_DOCKER_PATH_PREPEND="$project/shims" "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err")
@@ -377,27 +390,27 @@ grep -Eq -- "cid-pinned sh -c w=.*command.*-v.*PATH=.*shift.*exec.* sh $project/
 : > "$LOG"
 (cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$project/shims" "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err")
 [[ ! -s "$TMP/err" ]]
-if grep -q 'cid-pinned sh -c w=' "$LOG"; then exit 1; fi
+if grep -q 'cid-pinned sh -c w=' "$LOG"; then fail "$LINENO" 'unexpected old-wrapper shim was used'; fi
 : > "$LOG"
 (cd "$project"; MOCK_OLD_WRAPPER=1 "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err")
 [[ ! -s "$TMP/err" ]]
 grep -q 'exec -i' "$LOG"
-if grep -q 'cid-pinned sh -c w=' "$LOG"; then exit 1; fi
+if grep -q 'cid-pinned sh -c w=' "$LOG"; then fail "$LINENO" 'unexpected old-wrapper shim was used'; fi
 # A symlink named with a ':' inside the directory is refused on the rebased value too.
 mkdir -p "$project/c:d"; ln -s 'c:d' "$project/lnk"
-if (cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$project/lnk" "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err"); then exit 1; fi
+if (cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$project/lnk" "$ROOT/bin/claude-docker" --version >/dev/null 2>"$TMP/err"); then fail "$LINENO" 'a symlink name containing a colon was accepted'; fi
 grep -Fq "contains ':'" "$TMP/err"
 # Through the controller, a config/.env value never reaches a session, and the caller's still does.
 printf 'HARNESS_DOCKER_PATH_PREPEND=%s\n' "$project/shims" > "$ENV_FILE"
 : > "$LOG"
 (cd "$project"; "$ROOT/bin/harness-docker-ctrl" exec claude --version >/dev/null 2>&1)
-if grep -q 'PATH_PREPEND' "$LOG"; then exit 1; fi
+if grep -q 'PATH_PREPEND' "$LOG"; then fail "$LINENO" 'PATH_PREPEND reached a launcher that should ignore it'; fi
 : > "$LOG"
 (cd "$project"; HARNESS_DOCKER_PATH_PREPEND="$project" "$ROOT/bin/harness-docker-ctrl" exec claude --version >/dev/null 2>&1)
 grep -Fq -- " -e HARNESS_DOCKER_PATH_PREPEND=$project " "$LOG"
 rm -f "$ENV_FILE"
 # It stays refused as a forwarded name.
-if (cd "$project"; HARNESS_DOCKER_FORWARD_ENV=PATH "$ROOT/bin/claude-docker" --version >/dev/null 2>&1); then exit 1; fi
+if (cd "$project"; HARNESS_DOCKER_FORWARD_ENV=PATH "$ROOT/bin/claude-docker" --version >/dev/null 2>&1); then fail "$LINENO" 'forwarding PATH was accepted'; fi
 # The session wrapper puts it first on PATH last, whatever PATH was, for a harness and for a command.
 mkdir -p "$TMP/session-bin" "$project/shims"
 ln -sf "$ROOT/scripts/harness-session.sh" "$TMP/session-bin/claude-session"
@@ -426,7 +439,7 @@ out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" "$TMP/session-bin/claude-sess
 [[ "$out" == "/usr/bin:/bin:$TMP/session-bin"$'\nunset' ]]
 
 MOUNT="$TMP/elsewhere"
-if (cd "$TMP/work/project"; "$ROOT/bin/codex-docker" --version > "$TMP/reject.out" 2>&1); then exit 1; fi
+if (cd "$TMP/work/project"; "$ROOT/bin/codex-docker" --version > "$TMP/reject.out" 2>&1); then fail "$LINENO" 'codex ran from an unmounted directory'; fi
 grep -Fq 'is not mounted' "$TMP/reject.out"
 MOUNT="$TMP/work"
 
