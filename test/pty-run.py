@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Run a test command under a PTY with a fixed deadline."""
+"""Run a test command under a PTY with a fixed deadline.
+
+PTY_SEND_NEWLINE=1 sends an empty line immediately; PTY_INPUT sends its UTF-8
+text instead.
+"""
 import errno
 import os
 import pty
@@ -13,7 +17,9 @@ master, slave = pty.openpty()
 child = subprocess.Popen(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave,
                          start_new_session=True)
 os.close(slave)
-if os.environ.get('PTY_SEND_NEWLINE') == '1':
+if 'PTY_INPUT' in os.environ:
+    os.write(master, os.environ['PTY_INPUT'].encode())
+elif os.environ.get('PTY_SEND_NEWLINE') == '1':
     os.write(master, b'\n')
 deadline = time.monotonic() + 30
 try:

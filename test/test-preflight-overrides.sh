@@ -2,6 +2,7 @@
 set -euo pipefail
 exec </dev/null
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TEST_ROOT="$ROOT"
 source "$ROOT/test/bounded-wait.sh"
 TMP=$(mktemp -d); source "$ROOT/test/fixture-root.sh"; make_fixture_root
 LOCAL="$ROOT/config/docker-compose.local.yml"
@@ -195,10 +196,6 @@ image_refresh=$(sed -n 's/.*HARNESS_REFRESH=\([0-9][0-9]*\).*/\1/p' "$TMP/image-
 [[ -n "$image_refresh" && "$(cat "$life_root/config/.harness-refresh")" == "$image_refresh" ]]
 if grep -Fq -- '--no-cache' "$TMP/image-default.build"; then exit 1; fi
 
-: > "$MOCK_LOG"
-env "${life_common[@]}" EXTRA_PACKAGES="python3 github-cli" "$life_root/bin/harness-docker-ctrl" build-image > "$TMP/packages.out" 2>&1
-grep -Fq 'Warning: EXTRA_PACKAGES uses names from the former Alpine image: python3 github-cli; see docs/migration.md#package-names.' "$TMP/packages.out"
-
 for dropped_shell in mksh csh; do
   env "${life_common[@]}" CONTAINER_SHELL="/bin/$dropped_shell" "$life_root/bin/harness-docker-ctrl" build-image > "$TMP/dropped-$dropped_shell.out" 2>&1
   grep -Fq "Warning: shell '$dropped_shell' is not available in the Wolfi image; falling back to /bin/bash; see docs/migration.md." "$TMP/dropped-$dropped_shell.out"
@@ -343,4 +340,178 @@ kill -0 "$rebuild_mcp_pid"
 if env "${life_common[@]}" MOCK_API=1.43 "$life_root/bin/harness-docker-ctrl" stop > "$TMP/mcp-stop.out" 2>&1; then exit 1; fi
 wait_for_stop_count 3
 [[ ! -f "$mcp_pid_file" ]]
+
+mkdir -p "$TMP/migration-root/config"
+migration_root=$(cd "$TMP/migration-root" && pwd -P)
+cp -R "$ROOT/bin" "$migration_root/bin"
+cp "$ROOT/docker-compose.yml" "$migration_root/docker-compose.yml"
+cp "$ROOT/config/harness-notifier.example" "$migration_root/config/harness-notifier.example"
+migration_home="$TMP/migration-home"; mkdir -p "$migration_home"
+migration_common=("${common[@]}" HOME="$migration_home" HOST_HOME="$migration_home" CLAUDE_CONFIG_DIR="$migration_home/.claude" WOLFI_MIGRATION_DONE=)
+notice_header='Notice: the harness-docker image now uses Wolfi instead of Alpine.'
+notice_path="CONTAINER_SHELL in $migration_root/config/.env: docs/migration.md#package-names"
+check_migration_notice() {
+  grep -Fq "$notice_header" "$1"
+  grep -Fq 'Some packages were renamed or dropped, so check EXTRA_PACKAGES and' "$1"
+  grep -Fq "$notice_path" "$1"
+}
+expected_env="$TMP/migration-expected.env"
+printf '\n\nWOLFI_MIGRATION_DONE=1\n' > "$expected_env"
+
+run_migration_build() {
+  local name="$1"; shift
+  : > "$MOCK_LOG"
+  env "${migration_common[@]}" "$migration_root/bin/harness-docker-ctrl" "$@" > "$TMP/migration-$name.out" 2>&1
+  check_migration_notice "$TMP/migration-$name.out"
+  grep -q '^compose .* build ' "$MOCK_LOG"
+}
+
+# Non-interactive builds print the notice, continue, and never touch config/.env.
+rm -f "$migration_root/config/.env"
+run_migration_build build-image build-image
+[[ ! -e "$migration_root/config/.env" ]]
+run_migration_build rebuild rebuild
+[[ ! -e "$migration_root/config/.env" ]]
+rm -f "$migration_root/config/.current-generation"
+run_migration_build start-build start
+[[ ! -e "$migration_root/config/.env" ]]
+: > "$MOCK_LOG"
+env "${migration_common[@]}" "$migration_root/bin/harness-docker-ctrl" start > "$TMP/migration-start-running.out" 2>&1
+grep -Fq 'is already running' "$TMP/migration-start-running.out"
+if grep -Fq "$notice_header" "$TMP/migration-start-running.out"; then echo 'migration notice shown without a build' >&2; exit 1; fi
+if grep -q '^compose .* build ' "$MOCK_LOG"; then echo 'start rebuilt a running generation' >&2; exit 1; fi
+
+# Environment and config/.env both suppress the notice.
+rm -f "$migration_root/config/.env"
+: > "$MOCK_LOG"
+env "${migration_common[@]}" WOLFI_MIGRATION_DONE=1 "$migration_root/bin/harness-docker-ctrl" build-image > "$TMP/migration-env-done.out" 2>&1
+if grep -Fq "$notice_header" "$TMP/migration-env-done.out"; then echo 'WOLFI_MIGRATION_DONE=1 did not suppress notice' >&2; exit 1; fi
+[[ ! -e "$migration_root/config/.env" ]]
+env "${migration_common[@]}" WOLFI_MIGRATION_DONE=yes "$migration_root/bin/harness-docker-ctrl" build-image > "$TMP/migration-env-yes.out" 2>&1
+if grep -Fq "$notice_header" "$TMP/migration-env-yes.out"; then echo 'WOLFI_MIGRATION_DONE=yes did not suppress notice' >&2; exit 1; fi
+printf 'WOLFI_MIGRATION_DONE=1\n' > "$migration_root/config/.env"
+env "${migration_common[@]}" "$migration_root/bin/harness-docker-ctrl" build-image > "$TMP/migration-file-done.out" 2>&1
+if grep -Fq "$notice_header" "$TMP/migration-file-done.out"; then echo 'config/.env WOLFI_MIGRATION_DONE=1 did not suppress notice' >&2; exit 1; fi
+printf 'WOLFI_MIGRATION_DONE=TRUE\n' > "$migration_root/config/.env"
+env "${migration_common[@]}" "$migration_root/bin/harness-docker-ctrl" build-image > "$TMP/migration-file-true.out" 2>&1
+if grep -Fq "$notice_header" "$TMP/migration-file-true.out"; then echo 'config/.env WOLFI_MIGRATION_DONE=TRUE did not suppress notice' >&2; exit 1; fi
+rm -f "$migration_root/config/.env"
+
+run_migration_pty() {
+  local name="$1" input="${2-}"
+  : > "$MOCK_LOG"
+  if [[ -n "$input" ]]; then
+    env "${migration_common[@]}" HARNESS_DOCKER_WOLFI_MIGRATION_TIMEOUT=1 PTY_INPUT="$input" \
+      python3 "$TEST_ROOT/test/pty-run.py" "$migration_root/bin/harness-docker-ctrl" build-image \
+      > "$TMP/migration-$name.out" 2>&1
+  else
+    env "${migration_common[@]}" HARNESS_DOCKER_WOLFI_MIGRATION_TIMEOUT=1 \
+      python3 "$TEST_ROOT/test/pty-run.py" "$migration_root/bin/harness-docker-ctrl" build-image \
+      > "$TMP/migration-$name.out" 2>&1
+  fi
+}
+
+rm -f "$migration_root/config/.env"
+run_migration_pty y $'y\n'
+check_migration_notice "$TMP/migration-y.out"
+grep -Fq 'Continue? [Y/n] (continues in 60s)' "$TMP/migration-y.out"
+grep -q '^compose .* build ' "$MOCK_LOG"
+cmp -s "$expected_env" "$migration_root/config/.env" || { echo 'y did not append the exact WOLFI_MIGRATION_DONE line' >&2; exit 1; }
+: > "$MOCK_LOG"
+env "${migration_common[@]}" "$migration_root/bin/harness-docker-ctrl" build-image > "$TMP/migration-second.out" 2>&1
+if grep -Fq "$notice_header" "$TMP/migration-second.out"; then echo 'second build repeated the migration notice' >&2; exit 1; fi
+cmp -s "$expected_env" "$migration_root/config/.env" || { echo 'second build changed config/.env' >&2; exit 1; }
+
+rm -f "$migration_root/config/.env"
+run_migration_pty enter $'\n'
+grep -Fq 'Continue? [Y/n] (continues in 60s)' "$TMP/migration-enter.out"
+cmp -s "$expected_env" "$migration_root/config/.env" || { echo 'Enter did not append the exact WOLFI_MIGRATION_DONE line' >&2; exit 1; }
+
+rm -f "$migration_root/config/.env"
+run_migration_pty timeout
+check_migration_notice "$TMP/migration-timeout.out"
+grep -Fq 'Continue? [Y/n] (continues in 60s)' "$TMP/migration-timeout.out"
+grep -q '^compose .* build ' "$MOCK_LOG"
+cmp -s "$expected_env" "$migration_root/config/.env" || { echo 'timeout did not append the exact WOLFI_MIGRATION_DONE line' >&2; exit 1; }
+
+# bash 3.2 reports read -t timeout as status 1, like EOF; exercise that with a
+# slow read wrapper while keeping the elapsed-time check.
+printf '%s\n' \
+  'read() {' \
+  '  local arg' \
+  '  for arg in "$@"; do' \
+  '    if [[ "$arg" == -t ]]; then' \
+  '      : > "$BASH32_READ_MARKER"' \
+  '      sleep 1' \
+  '      return 1' \
+  '    fi' \
+  '  done' \
+  '  builtin read "$@"' \
+  '}' > "$TMP/bash32-read.sh"
+rm -f "$migration_root/config/.env"
+: > "$MOCK_LOG"
+env "${migration_common[@]}" BASH_ENV="$TMP/bash32-read.sh" BASH32_READ_MARKER="$TMP/bash32-read-used" HARNESS_DOCKER_WOLFI_MIGRATION_TIMEOUT=1 \
+  python3 "$TEST_ROOT/test/pty-run.py" "$migration_root/bin/harness-docker-ctrl" build-image \
+  > "$TMP/migration-timeout-status1.out" 2>&1
+[[ -f "$TMP/bash32-read-used" ]]
+check_migration_notice "$TMP/migration-timeout-status1.out"
+grep -Fq 'Continue? [Y/n] (continues in 60s)' "$TMP/migration-timeout-status1.out"
+grep -q '^compose .* build ' "$MOCK_LOG"
+cmp -s "$expected_env" "$migration_root/config/.env" || { echo 'status-1 timeout did not append the exact WOLFI_MIGRATION_DONE line' >&2; exit 1; }
+
+printf 'KEEP=1\n' > "$TMP/migration-sentinel.env"
+cp "$TMP/migration-sentinel.env" "$migration_root/config/.env"
+: > "$MOCK_LOG"
+if env "${migration_common[@]}" HARNESS_DOCKER_WOLFI_MIGRATION_TIMEOUT=1 PTY_INPUT=$'n\n' \
+  python3 "$TEST_ROOT/test/pty-run.py" "$migration_root/bin/harness-docker-ctrl" build-image \
+  > "$TMP/migration-n.out" 2>&1; then
+  echo 'migration prompt accepted n' >&2; exit 1
+fi
+check_migration_notice "$TMP/migration-n.out"
+grep -Fq 'Continue? [Y/n] (continues in 60s)' "$TMP/migration-n.out"
+cmp -s "$TMP/migration-sentinel.env" "$migration_root/config/.env" || { echo 'n changed config/.env' >&2; exit 1; }
+if grep -q '^compose .* build ' "$MOCK_LOG"; then echo 'migration prompt built after n' >&2; exit 1; fi
+rm -f "$migration_root/config/.env"
+
+# Restart asks before stopping anything; refusing leaves the running generation
+# and its pointer untouched.
+printf 'migration-running\n' > "$migration_root/config/.current-generation"
+: > "$MOCK_LOG"
+if env "${migration_common[@]}" HARNESS_DOCKER_WOLFI_MIGRATION_TIMEOUT=1 PTY_INPUT=$'n\n' \
+  python3 "$TEST_ROOT/test/pty-run.py" "$migration_root/bin/harness-docker-ctrl" restart \
+  > "$TMP/migration-restart-n.out" 2>&1; then
+  echo 'migration restart prompt accepted n' >&2; exit 1
+fi
+check_migration_notice "$TMP/migration-restart-n.out"
+grep -Fq 'Continue? [Y/n] (continues in 60s)' "$TMP/migration-restart-n.out"
+[[ "$(cat "$migration_root/config/.current-generation")" == migration-running ]]
+if grep -q '^compose .* down' "$MOCK_LOG"; then echo 'restart downed a generation after n' >&2; exit 1; fi
+[[ ! -e "$migration_root/config/.env" ]]
+
+# A read-only config/.env must warn but not abort an accepted build.
+printf 'KEEP=1\n' > "$migration_root/config/.env"
+chmod 444 "$migration_root/config/.env"
+: > "$MOCK_LOG"
+if ! env "${migration_common[@]}" HARNESS_DOCKER_WOLFI_MIGRATION_TIMEOUT=1 PTY_INPUT=$'y\n' \
+  python3 "$TEST_ROOT/test/pty-run.py" "$migration_root/bin/harness-docker-ctrl" build-image \
+  > "$TMP/migration-readonly.out" 2>&1; then
+  echo 'read-only config/.env aborted the build' >&2; exit 1
+fi
+check_migration_notice "$TMP/migration-readonly.out"
+grep -Fq "Could not record WOLFI_MIGRATION_DONE=1 in $migration_root/config/.env; set it manually." "$TMP/migration-readonly.out"
+grep -q '^compose .* build ' "$MOCK_LOG"
+grep -Fxq 'KEEP=1' "$migration_root/config/.env"
+if grep -Fq 'WOLFI_MIGRATION_DONE' "$migration_root/config/.env"; then echo 'read-only config/.env changed' >&2; exit 1; fi
+chmod 644 "$migration_root/config/.env"
+rm -f "$migration_root/config/.env"
+
+# A non-interactive restart shows the notice and AWS migration warning once.
+: > "$MOCK_LOG"
+env "${migration_common[@]}" AWS_AI_PROXY_ENABLED=false AWS_CRED_PROXY_PORT=1 HARNESS_DOCKER_AWS_PROXY_MIGRATION_CHOICE=i \
+  "$migration_root/bin/harness-docker-ctrl" restart > "$TMP/migration-restart-noninteractive.out" 2>&1
+[[ "$(grep -Fc 'legacy AWS_CRED_PROXY_* settings are ignored' "$TMP/migration-restart-noninteractive.out" || true)" == 1 ]]
+[[ "$(grep -Fc "$notice_header" "$TMP/migration-restart-noninteractive.out" || true)" == 1 ]]
+grep -q '^compose .* down' "$MOCK_LOG"
+grep -q '^compose .* build ' "$MOCK_LOG"
+
 echo 'controller preflight overrides: ok'

@@ -21,3 +21,6 @@ unset HARNESS_DOCKER_PATH_PREPEND \
       HARNESS_DOCKER_SESSION_ENV_WARN_BYTES \
       HARNESS_DOCKER_KEEP_IMAGES \
       HARNESS_DOCKER_USER
+
+# Keep test builds quiet by default; the migration suite clears this explicitly.
+export WOLFI_MIGRATION_DONE=1

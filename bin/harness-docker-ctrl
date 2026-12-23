@@ -384,6 +384,8 @@ handle_aws_proxy_migration_choice() {
 
 check_aws_proxy_migration() {
   "$AWS_PROXY_MIGRATION_CHECK" || return 0
+  [[ "${_AWS_PROXY_MIGRATION_CHECKED:-}" != 1 ]] || return 0
+  _AWS_PROXY_MIGRATION_CHECKED=1
   case "${AWS_AI_PROXY_ENABLED:-false}" in 1|true|TRUE|yes|YES|on|ON) return 0 ;; esac
   local env_vars="$1" config_vars choice
   config_vars=$(legacy_aws_proxy_config_vars)
@@ -438,16 +440,43 @@ resolve_shell() {
   esac
 }
 
-warn_alpine_package_names() {
-  local pkg
-  local -a legacy=()
-  for pkg in ${EXTRA_PACKAGES:-}; do
-    case "$pkg" in
-      python3|python3-dev|py3-pip|g++|github-cli|aws-cli|docker-cli-compose|nodejs|shellcheck|cargo-deny|chromium-swiftshader)
-        legacy+=("$pkg") ;;
-    esac
-  done
-  ((${#legacy[@]} == 0)) || echo "Warning: EXTRA_PACKAGES uses names from the former Alpine image: ${legacy[*]}; see docs/migration.md#package-names." >&2
+# The timeout override lets tests exercise the interactive prompt without
+# waiting 60 seconds.
+show_wolfi_migration_notice() {
+  case "${WOLFI_MIGRATION_DONE:-}" in
+    1|[Yy][Ee][Ss]|[Tt][Rr][Uu][Ee]) return 0 ;;
+  esac
+  local answer="" status=0 start=0 timeout="${HARNESS_DOCKER_WOLFI_MIGRATION_TIMEOUT:-60}"
+  printf 'Notice: the harness-docker image now uses Wolfi instead of Alpine.\nSome packages were renamed or dropped, so check EXTRA_PACKAGES and\nCONTAINER_SHELL in %s: docs/migration.md#package-names\n' "$CONFIG_DIR/.env" >&2
+  # CI and scripts get the notice without blocking or changing config/.env.
+  if [[ ! -t 0 || ! -t 2 ]]; then
+    WOLFI_MIGRATION_DONE=1
+    return 0
+  fi
+  printf 'Continue? [Y/n] (continues in 60s) ' >&2
+  start=$SECONDS
+  IFS= read -r -t "$timeout" answer || status=$?
+  if (( status > 128 || (status != 0 && SECONDS - start >= timeout) )); then
+    echo >&2
+    answer=""
+  elif (( status != 0 )); then
+    echo >&2
+    echo 'Migration notice not acknowledged; aborting.' >&2
+    return 1
+  fi
+  answer="${answer#"${answer%%[![:space:]]*}"}"
+  answer="${answer%"${answer##*[![:space:]]}"}"
+  case "$answer" in
+    ''|y|Y|yes|YES|Yes) ;;
+    *)
+      echo 'Migration notice not acknowledged; aborting.' >&2
+      return 1 ;;
+  esac
+  WOLFI_MIGRATION_DONE=1
+  if ! printf '\n\nWOLFI_MIGRATION_DONE=1\n' >> "$CONFIG_DIR/.env"; then
+    echo "Could not record WOLFI_MIGRATION_DONE=1 in $CONFIG_DIR/.env; set it manually." >&2
+  fi
+  return 0
 }
 
 setup_env() {
@@ -656,7 +685,7 @@ start_generation() {
   image_override="$IMAGE_OVERRIDE"
   echo "Building generation $generation (version $version)..."
   print_toolchain_summary
-  warn_alpine_package_names
+  show_wolfi_migration_notice || return 1
   # The reaper counts the builder heartbeat as a live session, so a concurrent
   # cleanup cannot down this generation while it is built and started. Failure
   # is non-fatal: without a refresher the marker just expires like today.
@@ -894,6 +923,13 @@ cmd_stop() {
   return "$rc"
 }
 
+cmd_restart() {
+  check_docker_api_version; AWS_PROXY_MIGRATION_CHECK=true; setup_env; AWS_PROXY_MIGRATION_CHECK=false
+  show_wolfi_migration_notice || return 1
+  cmd_stop
+  cmd_start
+}
+
 cmd_build_image() {
   local no_cache=false
   (($# <= 1)) || die 'usage: harness-docker-ctrl build-image [--no-cache]'
@@ -907,7 +943,7 @@ cmd_build_image() {
   version=$(harness_version); generation_image_override "$version"; image_override="$IMAGE_OVERRIDE"
   project="${HARNESS_COMPOSE_PROJECT_NAME}-build"
   print_toolchain_summary
-  warn_alpine_package_names
+  show_wolfi_migration_notice || return 1
 
   local mint=false; [[ "$no_cache" == true ]] && mint=true
   resolve_harness_refresh "$mint"
@@ -1003,7 +1039,7 @@ esac
 case "${1:-help}" in
   start) shift; cmd_start "$@" ;;
   stop) cmd_stop ;;
-  restart) cmd_stop; cmd_start ;;
+  restart) cmd_restart ;;
   status) cmd_status ;;
   shell) cmd_shell ;;
   exec) shift; cmd_exec "$@" ;;

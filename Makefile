@@ -24,7 +24,8 @@ start: ## Build image and start container
 stop: ## Stop container
 	@bin/harness-docker-ctrl stop
 
-restart: stop start ## Restart container
+restart: ## Restart container
+	@bin/harness-docker-ctrl restart
 
 status: ## Show container status
 	@bin/harness-docker-ctrl status

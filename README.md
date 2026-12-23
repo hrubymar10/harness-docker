@@ -55,7 +55,9 @@ layers otherwise; pass `--no-cache` for a full rebuild. Successful builds also t
 
 The image is based on Wolfi; `EXTRA_PACKAGES` uses Wolfi package names, which
 differ from Alpine's for several common tools (see
-[Package names](docs/migration.md#package-names)).
+[Package names](docs/migration.md#package-names)). The first build without
+`WOLFI_MIGRATION_DONE` set, fresh installs included, shows a one-time migration
+notice; set `WOLFI_MIGRATION_DONE=1` in `config/.env` to suppress it.
 
 The Go and Rust toolchains are optional and switched by `GO_TOOLCHAIN` and
 `RUST_TOOLCHAIN` (`yes`, `auto`, or `no`; default `auto`, which installs a

@@ -28,6 +28,17 @@ configure `CONTAINER_SHELL` with `bash`, `zsh`, `fish`, `dash`, `elvish`, or
 browser toolchain uses `font-noto-sans-variable`, `font-wqy-microhei`, and
 `font-noto-emoji`.
 
+On the first build without `WOLFI_MIGRATION_DONE` set, including fresh
+installs, the controller shows a one-time migration notice about packages that
+may have been renamed or removed. Set `WOLFI_MIGRATION_DONE=1` in
+`config/.env` to suppress it. In an
+interactive terminal (stdin and stderr are TTYs) it prompts
+`Continue? [Y/n] (continues in 60s)`: yes, Enter, or the 60-second timeout
+appends `WOLFI_MIGRATION_DONE=1` to `config/.env` and continues, while `n`
+aborts without changing it. When stdin or stderr is not a terminal, as in CI or
+scripts, it prints the notice without waiting and without modifying
+`config/.env`, then continues the build.
+
 ### Rebuild artifacts from the old musl container
 
 The base moved from Alpine/musl to Wolfi/glibc, so build artifacts created inside
