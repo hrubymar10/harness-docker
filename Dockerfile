@@ -6,9 +6,9 @@ FROM cgr.dev/chainguard/wolfi-base@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7
 
 # ── System packages ──────────────────────────────────────────────
 # Wolfi has no shellcheck or cargo-deny packages (both install from pinned
-# upstream release stages below); it also has no loksh, mksh, oksh, tcsh or yash
-# packages, so those shells are not installed. gcc provides g++ and python-3.14
-# pins the interpreter to the 3.14 ABI.
+# upstream release stages below); it also has no loksh, mksh, oksh, tcsh, csh or
+# yash packages, so those shells are not installed. gcc provides g++ and
+# python-3.14 pins the interpreter to the 3.14 ABI.
 # Wolfi packages ship debug symbols in static archives and in the large
 # installed binaries plus docs and locales the image never needs. The shared
 # prune script runs in the same layer as each apk transaction (base packages,

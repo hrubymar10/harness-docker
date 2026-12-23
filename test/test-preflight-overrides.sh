@@ -199,8 +199,10 @@ if grep -Fq -- '--no-cache' "$TMP/image-default.build"; then exit 1; fi
 env "${life_common[@]}" EXTRA_PACKAGES="python3 github-cli" "$life_root/bin/harness-docker-ctrl" build-image > "$TMP/packages.out" 2>&1
 grep -Fq 'Warning: EXTRA_PACKAGES uses names from the former Alpine image: python3 github-cli; see docs/migration.md#package-names.' "$TMP/packages.out"
 
-env "${life_common[@]}" CONTAINER_SHELL=/bin/mksh "$life_root/bin/harness-docker-ctrl" build-image > "$TMP/dropped-shell.out" 2>&1
-grep -Fq "Warning: shell 'mksh' is not available in the Wolfi image; falling back to /bin/bash; see docs/migration.md." "$TMP/dropped-shell.out"
+for dropped_shell in mksh csh; do
+  env "${life_common[@]}" CONTAINER_SHELL="/bin/$dropped_shell" "$life_root/bin/harness-docker-ctrl" build-image > "$TMP/dropped-$dropped_shell.out" 2>&1
+  grep -Fq "Warning: shell '$dropped_shell' is not available in the Wolfi image; falling back to /bin/bash; see docs/migration.md." "$TMP/dropped-$dropped_shell.out"
+done
 env "${life_common[@]}" CONTAINER_SHELL=/bin/fish "$life_root/bin/harness-docker-ctrl" build-image > "$TMP/supported-shell.out" 2>&1
 if grep -Fq 'is not available in the Wolfi image' "$TMP/supported-shell.out"; then exit 1; fi
 

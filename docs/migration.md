@@ -22,7 +22,7 @@ Wolfi has no `shellcheck` or `cargo-deny` packages; the image already provides
 `shellcheck` from a pinned upstream release and `cargo-deny` with the Rust
 toolchain, so do not add them to `EXTRA_PACKAGES`. `chromium-swiftshader` is not
 a separate Wolfi package because SwiftShader is bundled in `chromium`. The
-shells `ksh`, `loksh`, `mksh`, `oksh`, `tcsh`, and `yash` are not available;
+shells `ksh`, `loksh`, `mksh`, `oksh`, `tcsh`, `csh`, and `yash` are not available;
 configure `CONTAINER_SHELL` with `bash`, `zsh`, `fish`, `dash`, `elvish`, or
 `nu`. `font-freefont` and the full `font-noto` set are not installed; the
 browser toolchain uses `font-noto-sans-variable`, `font-wqy-microhei`, and

@@ -431,7 +431,7 @@ resolve_shell() {
     bash) echo /bin/bash ;;
     dash|elvish|fish|nu|zsh) echo "/usr/bin/$name" ;;
     nushell) echo /usr/bin/nu ;;
-    ksh|loksh|mksh|oksh|tcsh|yash)
+    csh|ksh|loksh|mksh|oksh|tcsh|yash)
       echo "Warning: shell '$name' is not available in the Wolfi image; falling back to /bin/bash; see docs/migration.md." >&2
       echo /bin/bash ;;
     *) echo /bin/bash ;;
