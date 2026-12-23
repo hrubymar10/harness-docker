@@ -10,7 +10,7 @@ dockerfile="$ROOT/Dockerfile"
 # story needs is that the last CLI install stays above the upgrade: take the
 # last ARG HARNESS_REFRESH (the final stage's) for the position check.
 refresh_line=$(grep -n '^ARG HARNESS_REFRESH=' "$dockerfile" | tail -n 1 | cut -d: -f1 || true)
-upgrade_line=$(grep -n '^RUN apk upgrade --no-cache$' "$dockerfile" | cut -d: -f1 || true)
+upgrade_line=$(grep -n '^RUN apk upgrade --no-cache' "$dockerfile" | cut -d: -f1 || true)
 last_cli_line=$(grep -n 'claude.ai/install.sh' "$dockerfile" | head -n 1 | cut -d: -f1 || true)
 [[ $(grep -c '^ARG HARNESS_REFRESH=' "$dockerfile") -ge 1 ]] || {
   echo 'missing HARNESS_REFRESH' >&2; exit 1; }

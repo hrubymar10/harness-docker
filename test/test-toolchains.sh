@@ -352,7 +352,7 @@ if grep -Fq 'SCCACHE_DIR' "$ROOT/scripts/entrypoint.sh"; then echo 'entrypoint m
 # cargo-audit, cmake, perl and sccache come only with Rust, as Wolfi packages.
 # perl is needed by build scripts such as openssl-src. cargo-deny comes from a
 # pinned upstream release stage, only when Rust is on.
-grep -Fq 'if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cmake perl sccache; fi' "$ROOT/Dockerfile"
+grep -Fq 'if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cmake perl sccache && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh packages cargo-audit cmake perl sccache; fi' "$ROOT/Dockerfile"
 if grep -E 'cargo install[^#]*(cargo-audit|cargo-deny)' "$ROOT/Dockerfile" >/dev/null; then echo 'cargo-audit/deny must not be cargo-installed' >&2; exit 1; fi
 # The base image stays digest-pinned, and shellcheck/cargo-deny are pinned
 # upstream release stages with a checksum for each supported architecture.
@@ -372,6 +372,9 @@ do
 done
 grep -Fq 'COPY --from=install-shellcheck /out/ /' "$ROOT/Dockerfile"
 grep -Fq 'COPY --from=install-cargo-deny /out/ /' "$ROOT/Dockerfile"
+# The prune helper runs in the same RUN as each apk transaction: base, daily
+# upgrade, Rust extras, and browser packages.
+if [ "$(grep -Fc '&& sh /usr/local/lib/harness-docker/prune-wolfi-image.sh' "$ROOT/Dockerfile")" -ne 4 ]; then echo 'prune helper must run in all four apk layers' >&2; exit 1; fi
 # The browser packages come only with the browser toolchain on, as Wolfi
 # packages. With the toolchain on, a global puppeteer-core installs in the
 # browser stage into /out: scripts only, so no browser download and no
@@ -379,7 +382,7 @@ grep -Fq 'COPY --from=install-cargo-deny /out/ /' "$ROOT/Dockerfile"
 # smoke check. Nothing may npm-install any playwright variant globally, and
 # the full `puppeteer` package must never appear, not even on a line that
 # also installs puppeteer-core, so puppeteer is checked word by word.
-grep -Fq 'if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then apk add --no-cache chromium font-noto-sans-variable font-wqy-microhei font-noto-emoji ffmpeg; fi' "$ROOT/Dockerfile"
+grep -Fq 'if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then apk add --no-cache chromium font-noto-sans-variable font-wqy-microhei font-noto-emoji ffmpeg && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh packages chromium font-noto-sans-variable font-wqy-microhei font-noto-emoji ffmpeg; fi' "$ROOT/Dockerfile"
 grep -Fq 'npm install -g --ignore-scripts --prefix /out/usr/local puppeteer-core' "$ROOT/Dockerfile"
 grep -Fq 'require("/out/usr/local/lib/node_modules/puppeteer-core")' "$ROOT/Dockerfile"
 if grep -E 'npm install[^#]*playwright' "$ROOT/Dockerfile" >/dev/null; then echo 'playwright must not be npm-installed' >&2; exit 1; fi

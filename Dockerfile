@@ -9,6 +9,13 @@ FROM cgr.dev/chainguard/wolfi-base@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7
 # upstream release stages below); it also has no loksh, mksh, oksh, tcsh or yash
 # packages, so those shells are not installed. gcc provides g++ and python-3.14
 # pins the interpreter to the 3.14 ABI.
+# Wolfi packages ship debug symbols in static archives and in the large
+# installed binaries plus docs and locales the image never needs. The shared
+# prune script runs in the same layer as each apk transaction (base packages,
+# the daily upgrade, Rust extras and browser packages), scoped to the packages
+# each later transaction touched so it never copies unchanged lower-layer
+# files into a new layer.
+COPY scripts/prune-wolfi-image.sh /usr/local/lib/harness-docker/prune-wolfi-image.sh
 RUN apk add --no-cache \
     git \
     make \
@@ -45,7 +52,8 @@ RUN apk add --no-cache \
     py3.14-pip \
     socat \
     aws-cli-2 \
-    docker-cli-buildx
+    docker-cli-buildx \
+    && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh
 
 # ── Extra user-specified packages (no Dockerfile edit needed) ────────
 ARG EXTRA_PACKAGES=""
@@ -64,7 +72,8 @@ RUN ARCH=$(uname -m) \
     && unzip -o /tmp/terraform.zip -d /usr/local/bin/ \
     && rm /tmp/terraform.zip \
     && curl -fsSL "https://github.com/gruntwork-io/terragrunt/releases/download/v0.77.10/terragrunt_linux_${ARCH}" -o /usr/local/bin/terragrunt \
-    && chmod +x /usr/local/bin/terragrunt
+    && chmod +x /usr/local/bin/terragrunt \
+    && strip --strip-unneeded /usr/local/bin/terragrunt
 
 # ── Host-mirrored user ──────────────────────────────────────────
 ARG HOST_UID=1000
@@ -323,7 +332,7 @@ COPY --from=install-browser /out/ /
 # upstream stage because Wolfi has no package for it. perl is there for build
 # scripts such as openssl-src that run perl's Configure.
 ARG RUST_VERSION=""
-RUN if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cmake perl sccache; fi
+RUN if [ -n "$RUST_VERSION" ]; then apk add --no-cache cargo-audit cmake perl sccache && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh packages cargo-audit cmake perl sccache; fi
 ENV RUSTUP_HOME=/usr/local/rustup
 # The browser/E2E toolchain comes as Wolfi packages: headless Chromium with
 # software GL (SwiftShader is bundled in the chromium package), fonts covering
@@ -338,7 +347,7 @@ ENV RUSTUP_HOME=/usr/local/rustup
 # it has no executable-path variable of its own (see docs/setup.md).
 ARG E2E_BROWSER_TOOLCHAIN=""
 ENV E2E_BROWSER_TOOLCHAIN="${E2E_BROWSER_TOOLCHAIN}"
-RUN if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then apk add --no-cache chromium font-noto-sans-variable font-wqy-microhei font-noto-emoji ffmpeg; fi
+RUN if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then apk add --no-cache chromium font-noto-sans-variable font-wqy-microhei font-noto-emoji ffmpeg && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh packages chromium font-noto-sans-variable font-wqy-microhei font-noto-emoji ffmpeg; fi
 COPY --from=install-opencode /opt/harness-prefix/opencode/ /usr/local/
 COPY --from=install-pi /opt/harness-prefix/pi/ /usr/local/
 COPY --from=install-codex /opt/harness-prefix/codex/ /usr/local/
@@ -357,9 +366,13 @@ ARG VIBE_VERSION=""
 # so trust-store and other security fixes would otherwise wait for a --no-cache
 # build. HARNESS_REFRESH changes at most once a day, on `rebuild --refresh`, and
 # on --no-cache. The upgrade sits after the harness installs so that it never
-# invalidates them; later layers are small.
+# invalidates them; later layers are small. Re-run the prune script in the same
+# layer, scoped to upgraded packages, because they can re-add debug symbols and
+# docs without copying unchanged lower-layer files.
 ARG HARNESS_REFRESH=""
-RUN apk upgrade --no-cache
+RUN apk upgrade --no-cache >/tmp/apk-upgrade.log 2>&1 || { cat /tmp/apk-upgrade.log; exit 1; }; \
+    cat /tmp/apk-upgrade.log && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh upgrade /tmp/apk-upgrade.log && \
+    rm -f /tmp/apk-upgrade.log
 
 # vibe.latest is recorded only for unpinned builds: there, resolving an older
 # release shows the newer one is not installable on this image.
