@@ -55,6 +55,8 @@ RUN apk add --no-cache \
     docker-cli-buildx \
     && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh
 
+RUN docker compose version && docker buildx version
+
 # ── Extra user-specified packages (no Dockerfile edit needed) ────────
 ARG EXTRA_PACKAGES=""
 RUN if [ -n "$EXTRA_PACKAGES" ]; then apk add --no-cache $EXTRA_PACKAGES; fi
