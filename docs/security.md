@@ -27,7 +27,15 @@ The initial defense-in-depth helpers are:
 - the Git configuration and wrappers, which provide an explicit place for
   push-policy enforcement. The guarded Git command rejects tag publication and
   pushes to configured protected branches, while its explicitly named real
-  binary remains available for deliberate bypass.
+  binary remains available for deliberate bypass. Every `/usr/libexec/git-core`
+  entry and `/usr/bin/git-*` symlink except `git` and `git-push` points at that
+  real binary so local fetch, clone and `ls-remote` keep argv[0] dispatch.
+  `/usr/bin/git` and `git-core/git` stay on the wrapper, and `git-core/git-push`
+  is a shim that runs `/usr/bin/git push`, so hook, `!` alias, script-subcommand
+  and dashed `git-push` invocations still reach the guard. The remaining bypass
+  is a direct call to the real binary or a plumbing helper such as
+  `git-send-pack` or the transport helpers, the same exposure as calling the
+  real binary.
 
 The entrypoint may copy mounted Git credentials, CLI tokens, signing keys, and
 other host configuration into the sandbox user's home. Those values are

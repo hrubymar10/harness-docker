@@ -560,6 +560,98 @@ COPY scripts/entrypoint.sh     /usr/local/bin/entrypoint.sh
 COPY docker/gitignore-global   /etc/gitignore_global
 COPY docker/gitconfig-system   /etc/gitconfig
 COPY scripts/profile-path.sh   /etc/profile.d/harness-path.sh
+# Git's local transport spawns helpers such as git-upload-pack by argv[0]
+# dispatch through /usr/libexec/git-core, and the /usr/bin/git-* transport
+# aliases symlink to it as well. Those entries were symlinks to /usr/bin/git,
+# which is now the push-guard wrapper; its `exec "$GIT_REAL" "$@"` loses
+# argv[0], breaking local fetch, clone and ls-remote. Point every git-core
+# entry and every /usr/bin/git-* symlink except `git` and `git-push` at the
+# real binary. /usr/bin/git and git-core/git stay on the wrapper so Git's
+# exec-path lookups from hooks, `!` aliases and script subcommands still hit
+# the guard, and git-core/git-push becomes a shim running `/usr/bin/git push`
+# so dashed pushes stay guarded too.
+# Tradeoff: the remaining bypass is a direct call to git-real or a plumbing
+# helper (including the repointed transport helpers), the same exposure the
+# explicitly named git-real binary already has; server-side branch protection
+# remains authoritative.
+RUN for link in $(find /usr/libexec/git-core -mindepth 1 -maxdepth 1 -type l); do \
+      name=$(basename "$link"); \
+      if [ "$name" != git ] && [ "$name" != git-push ] \
+          && [ "$(readlink -f "$link")" = /usr/bin/git ]; then \
+        rm -f "$link" && ln -s /usr/libexec/git-real/git "$link"; \
+      fi; \
+    done \
+ && for link in $(find /usr/bin -mindepth 1 -maxdepth 1 -type l -name 'git-*'); do \
+      if [ "$(readlink -f "$link")" = /usr/bin/git ]; then \
+        rm -f "$link" && ln -s /usr/libexec/git-real/git "$link"; \
+      fi; \
+    done \
+ && rm -f /usr/libexec/git-core/git-push \
+ && printf '%s\n' '#!/bin/sh' 'exec /usr/bin/git push "$@"' \
+      > /usr/libexec/git-core/git-push \
+ && chown 0:0 /usr/libexec/git-core/git-push \
+ && chmod 0755 /usr/libexec/git-core/git-push \
+ && test -L /usr/libexec/git-core/git \
+ && [ "$(readlink -f /usr/libexec/git-core/git)" = /usr/bin/git ] \
+ && [ ! -L /usr/bin/git ] && [ -x /usr/bin/git ] \
+ && grep -q '^GIT_REAL=' /usr/bin/git \
+ && test -f /usr/libexec/git-core/git-push \
+ && [ ! -L /usr/libexec/git-core/git-push ] \
+ && [ "$(stat -c '%u %a' /usr/libexec/git-core/git-push)" = '0 755' ] \
+ && [ "$(sed -n 1p /usr/libexec/git-core/git-push)" = '#!/bin/sh' ] \
+ && [ "$(sed -n 2p /usr/libexec/git-core/git-push)" = 'exec /usr/bin/git push "$@"' ] \
+ && [ "$(grep -c '' /usr/libexec/git-core/git-push)" -eq 2 ] \
+ && for link in $(find /usr/libexec/git-core -mindepth 1 -maxdepth 1 -type l); do \
+      name=$(basename "$link"); \
+      if [ "$name" != git ] && [ "$name" != git-push ] \
+          && [ "$(readlink -f "$link")" = /usr/bin/git ]; then \
+        echo "git-core entry still resolves to the push-guard wrapper: $link" >&2; \
+        exit 1; \
+      fi; \
+    done \
+ && for link in $(find /usr/bin -mindepth 1 -maxdepth 1 -type l -name 'git-*'); do \
+      if [ "$(readlink -f "$link")" = /usr/bin/git ]; then \
+        echo "/usr/bin git alias still resolves to the push-guard wrapper: $link" >&2; \
+        exit 1; \
+      fi; \
+    done
+# Regression checks: local ls-remote/clone and the /usr/bin transport helper
+# must dispatch, and the push guard must still block direct, `!` alias and
+# pre-push hook pushes.
+RUN t=$(mktemp -d) \
+ && git init -q "$t/src" \
+ && git -C "$t/src" -c user.name=check -c user.email=check@example.invalid \
+      commit -q --allow-empty -m init \
+ && git ls-remote "$t/src" >/dev/null \
+ && git clone -q "$t/src" "$t/clone" \
+ && git-upload-pack --advertise-refs "$t/src" >/dev/null \
+ && test -f "$t/clone/.git/HEAD" \
+ && git init -q --bare "$t/remote.git" \
+ && cd "$t/clone" \
+ && if git push "$t/remote.git" HEAD:refs/heads/master >/dev/null 2>&1; then \
+      echo "push guard did not block a protected branch" >&2; exit 1; \
+    fi \
+ && if git -c alias.p='!git push' p "$t/remote.git" HEAD:refs/heads/master \
+        >/dev/null 2>&1; then \
+      echo "push guard did not block a ! alias push" >&2; exit 1; \
+    fi \
+ && if git -c alias.p='!git-push' p "$t/remote.git" HEAD:refs/heads/master \
+        >/dev/null 2>&1; then \
+      echo "push guard did not block a !git-push alias" >&2; exit 1; \
+    fi \
+ && printf '%s\n' \
+      '#!/bin/sh' \
+      'if git push --no-verify "$1" HEAD:refs/heads/master >/dev/null 2>&1; then' \
+      '  echo "push guard did not block a hook push" >&2' \
+      '  exit 1' \
+      'fi' \
+      'exit 0' \
+      > "$t/clone/.git/hooks/pre-push" \
+ && chmod +x "$t/clone/.git/hooks/pre-push" \
+ && git push "$t/remote.git" HEAD:refs/heads/feature >/dev/null \
+ && test -z "$(git ls-remote --heads "$t/remote.git" refs/heads/master)" \
+ && test -n "$(git ls-remote --heads "$t/remote.git" refs/heads/feature)" \
+ && rm -rf "$t"
 RUN chmod +x /usr/bin/git /usr/bin/docker /usr/local/bin/entrypoint.sh \
       /usr/local/bin/harness-session /etc/profile.d/harness-path.sh \
     && ln -sf harness-session /usr/local/bin/claude-session \
