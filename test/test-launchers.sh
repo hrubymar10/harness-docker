@@ -424,6 +424,9 @@ out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_DOCKER_PATH_PREPEND="
 [[ "$out" == "$project/shims:/usr/bin:/bin:$TMP/session-bin"$'\n'"$project/shims" ]]
 out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_DOCKER_PATH_PREPEND="$project/shims" HARNESS_DOCKER_RUN_COMMAND='printf "%s\n" "$PATH"' "$TMP/session-bin/claude-session" </dev/null)
 [[ "$out" == "$project/shims:/usr/bin:/bin:$TMP/session-bin" ]]
+# docker exec starts the wrapper with umask 000; the session runs with 022.
+out=$(umask 000; env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_DOCKER_RUN_COMMAND='umask' "$TMP/session-bin/claude-session" </dev/null)
+[[ "$out" == 0022 ]]
 # Same-named files in the prefix directory replace neither the harness nor `sh`, nor the wrapper's cleanup helpers.
 for name in claude sh sleep; do printf '#!/bin/sh\necho SHIMMED\n' > "$project/shims/$name"; chmod +x "$project/shims/$name"; done
 out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_DOCKER_PATH_PREPEND="$project/shims" "$TMP/session-bin/claude-session" </dev/null)
@@ -456,6 +459,9 @@ for login in 'sh -l' 'bash -l'; do
 done
 out=$(env -i HOME="$TMP" sh -c '. "$1"; printf "%s\n" "$PATH"' x "$ROOT/scripts/profile-path.sh")
 [[ "$out" != *"$project/shims"* ]]
+# mise shims come after the user's own bin directories and the git and docker
+# guards, and ahead of the image's tools.
+[[ "$out" == "$TMP/.local/bin:/usr/local/custom-bin:/usr/local/lib/harness-docker/guard-bin:$TMP/.local/share/mise/shims:/usr/local/cargo/bin:/usr/local/go/bin:"* ]]
 out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" "$TMP/session-bin/claude-session" </dev/null)
 [[ "$out" == "/usr/bin:/bin:$TMP/session-bin"$'\nunset' ]]
 

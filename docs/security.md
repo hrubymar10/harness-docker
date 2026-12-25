@@ -126,6 +126,26 @@ user's temporary files to sandbox processes.
   Chromium, only stop trusting a distrusted CA once
   their own release does; a rebuild picks up such a release when Wolfi or the
   harness publishes it.
+- `MISE_TRUSTED_CONFIG_PATHS` makes mise accept every configuration below the
+  listed directories without `mise trust`. Such a configuration can set
+  environment variables and define tasks that run code when a session runs
+  `mise run` or a shim, so a checkout cloned there is trusted as soon as it
+  lands. The default is empty, and the image trusts nothing. Like the other
+  keys, a non-empty value exported in the shell that runs the controller wins
+  over `config/.env`, so a host mise user's own trust list reaches the sandbox
+  even when `config/.env` sets none.
+- The guard directory keeps the `git` and `docker` wrappers ahead of the mise
+  shims on a session's `PATH`, nothing more. `mise run` and `mise exec` put a
+  pinned tool's own directories first, so a project that pins `docker-cli`
+  reaches the unwrapped Docker CLI from a task (the filter and socket proxies
+  still apply), and a pinned tool named like a harness in `/usr/local/bin`
+  replaces it for sessions started in that checkout.
+- mise is optional and switched by `MISE_TOOL` (`yes`, `auto`, or `no`;
+  default `auto`, which enables it when the host has `mise` in `PATH`); it
+  adds about 150 MB to the image when on, and `MISE_TOOL=no` leaves it out. It
+  downloads the tools a project pins from their upstream release sources at
+  run time. It verifies the checksums its backends know, but those downloads
+  are not reviewed image inputs.
 - With the browser toolchain on, Chromium in the sandbox must run with
   `--no-sandbox`: Docker's default seccomp profile blocks the unprivileged
   namespace calls Chromium's internal sandbox needs, and its SUID helper cannot
@@ -176,7 +196,9 @@ user's temporary files to sandbox processes.
 - Harness extensions, packages, plugins, skills, prompts, and local instruction
   files are trusted code or trusted input. `~/AGENTS.md` and `~/CLAUDE.md` are
   writable from the sandbox, so a session can change the instructions that
-  later host and sandbox sessions load.
+  later host and sandbox sessions load. Claude Code plugins from a marketplace
+  with `autoUpdate` on update at session start (`FORCE_AUTOUPDATE_PLUGINS=1`),
+  so that marketplace's new releases run without review in the image build.
 - OpenCode configuration and data directories are both mounted read-write and
   can contain provider authentication as well as session data.
 - The notification server's bundled sound playback is macOS-specific unless its

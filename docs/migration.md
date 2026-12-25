@@ -12,6 +12,8 @@ commands use Wolfi package names. Common differences from Alpine:
 | Alpine | Wolfi |
 | --- | --- |
 | `python3`, `python3-dev`, `py3-pip` | `python-3.14`, `python-3.14-dev`, `py3.14-pip` |
+| `py3-yaml` | `py3.14-pyyaml` |
+| `python3.X` (another minor version) | `python-3.X-base` |
 | `g++` | `gcc` (`gcc` provides the C++ driver) |
 | `github-cli` | `gh` |
 | `aws-cli` | `aws-cli-2` |
@@ -71,7 +73,10 @@ packages such as `esbuild` (`rm -rf node_modules && npm install`), and remove Ru
 dead weight (`rm -rf target && cargo build`). A `slackcli` binary copied into
 `config/custom-bin` was musl-linked and no longer runs on the Wolfi/glibc image:
 delete it and enable the built-in tool instead with `SLACKCLI_TOOL=yes` in
-`config/.env`.
+`config/.env`. A `mise` binary copied into `config/custom-bin` can go the same
+way: remove it and turn on the image's optional mise tool with `MISE_TOOL=yes`
+in `config/.env` (it adds about 150 MB; `auto` follows a host `mise` in
+`PATH`).
 
 ## 1. Stop and back up
 

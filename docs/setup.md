@@ -62,12 +62,15 @@ container-wide XDG environment; only customized XDG variables are forwarded.
 
 The Wolfi-based image installs Docker tooling, Git, GitHub and GitLab CLIs,
 AWS CLI, Node.js 24 LTS tooling, Python tooling, debuggers, language servers,
-the optional Go and Rust toolchains (see
+`rsync`, `column`, time zone data, `kcat` (Kafka client), `protoc` with the
+protobuf well-known type definitions, the optional `mise` tool (see
+[mise](#mise)), the optional
+Go and Rust toolchains (see
 [Language toolchains](#language-toolchains)), the optional browser/E2E toolchain
 (see [Browser / E2E toolchain](#browser--e2e-toolchain)), the optional Slack CLI
 tool (see [Slack CLI tool](#slack-cli-tool)), and the six supported
 harnesses. Build arguments include `GO_VERSION`, `RUST_VERSION`, `CC_VERSION`, `CODEX_VERSION`, `PI_VERSION`, `VIBE_VERSION`,
-`OPENCODE_VERSION`, `SLACKCLI_VERSION`, and extra Wolfi, npm, Go, Cargo, and Python package lists. Pinning
+`OPENCODE_VERSION`, `SLACKCLI_VERSION`, `MISE_VERSION`, and extra Wolfi, npm, Go, Cargo, and Python package lists. Pinning
 a harness version makes builds reproducible; empty harness-version values select
 the upstream current release, except that Vibe selects the newest release
 installable on the image (see [Mistral Vibe](vibe.md)) and the Antigravity CLI
@@ -75,7 +78,12 @@ is pinned in the Dockerfile stage itself (see
 [Antigravity CLI](agy.md)).
 
 `EXTRA_PACKAGES` takes Wolfi package names, which differ from Alpine's for
-several common tools (see [Migration](migration.md#package-names)).
+several common tools (see [Migration](migration.md#package-names)). The image's
+Python is 3.14. A project that pins another minor version adds
+`python-3.X-base` (for example `python-3.13-base`) to `EXTRA_PACKAGES`, which
+installs `/usr/bin/python3.X` beside it while `python3` stays 3.14, and `uv`
+finds it on `PATH` instead of downloading one. The `python-3.X` meta package
+does not install beside `python-3.14` because both claim `python3`.
 
 Extra package lists execute during image build and are trusted inputs. Review
 them as dependency changes before enabling them.
@@ -378,6 +386,62 @@ produced override file that Compose reads after
 of the same path there; to mount the directory yourself, set `SLACKCLI_TOOL=no`
 and add your mount to `docker-compose.local.yml`. See [Security](security.md)
 for what the directory exposes.
+
+### mise
+
+[mise](https://mise.jdx.dev) installs the tool versions a project pins in its
+`mise.toml`, `.mise.toml` or `.tool-versions`; the image adds no such tools of
+its own beyond the ones listed above. It is optional, because its release
+binary is large (about 150 MB stripped, most of the image growth), and is
+switched in `config/.env`:
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `MISE_TOOL` | `yes`, `auto`, `no` | `auto` |
+
+Any other value stops a build with an error (`status` shows it as invalid). The
+controller resolves the switch on the host before the build:
+
+- `yes` always installs mise.
+- `auto` installs it when the host has `mise` in `PATH`, and not otherwise.
+- `no` never installs it.
+
+There is no host version to resolve and no lookup: the image installs a pinned
+release, and the resolved `MISE_VERSION` build argument is only that pin (on) or
+empty (off). `harness-docker-ctrl status` and the build output list the
+configured mode and version (`Toolchains (configured):`) like the other
+toolchains. When the tool is off, nothing is installed and no stub is added:
+with mise off the shims directory on `PATH` simply does not exist.
+
+Wolfi has no mise package, so the image installs a pinned upstream release
+binary with a per-architecture SHA-256 checksum, strips it, and `mise
+self-update` does not apply: a newer release arrives by changing the pin in a
+commit and rebuilding.
+
+- Installs live in `$HOME/.local/share/mise` (`MISE_DATA_DIR`), with the cache
+  and trust records under `$HOME/.cache/mise` and `$HOME/.local/state/mise`.
+  None of these is mounted: they sit in the container's writable layer, so the
+  sessions of one generation share them, and a rebuild or new generation starts
+  empty. The next `mise install` or `mise run` in a project downloads its tools
+  again.
+- The shims directory is on `PATH` after `~/.local/bin`, `custom-bin` and a
+  directory holding the `git` and `docker` wrappers, so a shim does not
+  replace those guards, and ahead of the image's other tools. Inside a project that pins a tool, its shim runs
+  the pinned version once installed; elsewhere it runs the next tool of that
+  name on `PATH`, so the image's Terraform and Terragrunt stay the default, and
+  a tool the image lacks reports that no version is set. In a project whose
+  configuration needs trust and has none, a shim skips that configuration
+  with a warning and also runs the next tool of that name
+  (`MISE_SHIMS_UNTRUSTED_CONFIG=skip`), so commands an agent starts there
+  without a terminal keep working.
+- mise refuses a project's configuration that sets environment variables,
+  hooks or settings until it is trusted, because those can run code; plain
+  tool versions and tasks load without trust. The image
+  trusts nothing: run `mise trust` in the checkout, which records it until the
+  next rebuild, or set `MISE_TRUSTED_CONFIG_PATHS` in `config/.env` to a
+  colon-separated list of directories whose configurations are trusted, for
+  example the directory that holds your own repositories. Keep that list to
+  checkouts you would run anyway.
 
 ## Compose configuration
 

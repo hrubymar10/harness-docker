@@ -15,7 +15,9 @@ FROM cgr.dev/chainguard/wolfi-base@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7
 # zoneinfo lookups work. Restore the Alpine-era tools that Wolfi's busybox and
 # base lack (patch, wget, nc, ip, ifconfig/route, nslookup, ldd/getent/getconf,
 # pinentry, fontconfig), and add common CLI tools that were in neither base
-# (zstd, htop, vim, nano, strace, rsync, sqlite, gettext-envsubst).
+# (zstd, htop, vim, nano, strace, rsync, sqlite, gettext-envsubst). Wolfi names
+# kcat's package kafkacat, and its util-linux-misc provides column. protobuf-dev
+# carries the well-known .proto includes that schemas import through protoc.
 # Wolfi packages ship debug symbols in static archives and in the large
 # installed binaries plus docs and locales the image never needs. The shared
 # prune script runs in the same layer as each apk transaction (base packages,
@@ -38,6 +40,7 @@ RUN apk add --no-cache \
     bind-tools \
     posix-libc-utils \
     jq \
+    kafkacat \
     ripgrep \
     fd \
     fontconfig \
@@ -50,6 +53,8 @@ RUN apk add --no-cache \
     openssh-keyscan \
     poppler-utils \
     procps \
+    protoc \
+    protobuf-dev \
     sudo \
     gcc \
     build-base \
@@ -60,6 +65,7 @@ RUN apk add --no-cache \
     nushell \
     zsh \
     unzip \
+    util-linux-misc \
     zstd \
     htop \
     vim \
@@ -85,7 +91,7 @@ RUN apk add --no-cache \
     && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh
 
 RUN docker compose version && docker buildx version
-RUN for c in git make bash curl jq rg fd gpg gpg2 gpg-agent gpgconf ssh ssh-add ssh-agent scp sftp ssh-keygen ssh-keyscan pdftotext ps sudo gcc g++ cc file dash elvish fish nu zsh unzip patch wget nc ip ifconfig nslookup dig ldd getent getconf pinentry fc-list zstd htop vim nano strace rsync sqlite3 envsubst gh glab useradd node npm docker gosu python3 pip3 socat aws; do command -v "$c" >/dev/null || { echo "missing $c"; exit 1; }; done
+RUN for c in git make bash curl jq kcat column protoc rg fd gpg gpg2 gpg-agent gpgconf ssh ssh-add ssh-agent scp sftp ssh-keygen ssh-keyscan pdftotext ps sudo gcc g++ cc file dash elvish fish nu zsh unzip patch wget nc ip ifconfig nslookup dig ldd getent getconf pinentry fc-list zstd htop vim nano strace rsync sqlite3 envsubst gh glab useradd node npm docker gosu python3 pip3 socat aws; do command -v "$c" >/dev/null || { echo "missing $c"; exit 1; }; done
 RUN test -f /usr/share/zoneinfo/Europe/Prague
 
 # ── Extra user-specified packages (no Dockerfile edit needed) ────────
@@ -143,7 +149,24 @@ RUN if [ -n "$EXTRA_NPM_PACKAGES" ]; then \
 ENV NODE_PATH=/usr/local/lib/node_modules
 RUN test "$(npm root -g)" = /usr/local/lib/node_modules \
     && cd /tmp && node -e 'require("typescript")'
-ENV PATH="${HOST_HOME}/.local/bin:/usr/local/custom-bin:${PATH}"
+# mise installs the tool versions a project pins into the container's writable
+# layer, so a rebuild drops them and the next `mise install` fetches them again.
+# The fixed data directory keeps the shims at the path PATH names even when a
+# customized XDG_DATA_HOME is forwarded. Outside a project that pins a tool, a
+# shim runs the next one on PATH, so the image's own terraform and terragrunt
+# stay the default.
+ENV MISE_DATA_DIR="${HOST_HOME}/.local/share/mise"
+# The guard directory holds the git and docker wrappers again, ahead of the
+# shims, so a shim for a tool a project pins through mise does not stand in for
+# them on a session's PATH (docs/security.md names what it does not cover).
+ENV PATH="${HOST_HOME}/.local/bin:/usr/local/custom-bin:/usr/local/lib/harness-docker/guard-bin:${MISE_DATA_DIR}/shims:${PATH}"
+# The image pins mise like the harnesses and a rebuild updates it, so
+# `mise self-update` is refused instead of replacing the pinned binary.
+ENV MISE_SELF_UPDATE_AVAILABLE=false
+# A shim in a project whose untrusted configuration it may not read skips that
+# configuration with a warning and runs the next tool of that name, instead of
+# failing every command an agent starts there without a terminal.
+ENV MISE_SHIMS_UNTRUSTED_CONFIG=skip
 ENV NPM_CONFIG_UPDATE_NOTIFIER=false
 
 # ── Language toolchains ──────────────────────────────────────────
@@ -224,10 +247,11 @@ RUN set -e; \
     fi
 
 # ── Upstream release binaries ────────────────────────────────────
-# Wolfi packages cannot supply shellcheck or cargo-deny. Both install from
-# pinned upstream release archives with per-architecture SHA-256 checks in their
-# own stages, so refreshing either version rebuilds only that stage and the
-# final copy. The cargo-deny stage leaves /out empty when Rust is off.
+# Wolfi packages cannot supply shellcheck, cargo-deny or mise. All three install
+# from pinned upstream release archives with per-architecture SHA-256 checks in
+# their own stages, so refreshing a version rebuilds only that stage and the
+# final copy. The cargo-deny stage leaves /out empty when Rust is off; the mise
+# stage leaves /out empty when MISE_TOOL is off.
 FROM base AS install-shellcheck
 ARG SHELLCHECK_VERSION=0.12.0
 RUN set -eu; \
@@ -244,6 +268,35 @@ RUN set -eu; \
     tar -xzf "$archive" -C /tmp; \
     install -m 0755 "/tmp/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" /out/usr/local/bin/shellcheck; \
     rm -rf "$archive" "/tmp/shellcheck-v${SHELLCHECK_VERSION}"
+
+# The mise tool stage. Its upstream release is a large Linux glibc binary
+# (about 150 MB stripped), so mise is optional and switched by MISE_TOOL in
+# config/.env (yes, auto, or no); the stage leaves /out empty when it is off:
+# unlike the language toolchains there is no stub, because its absence is not
+# an error the user must fix. Like the Slack CLI stage, an upgrade is one
+# commit: the version lives in TOOLCHAIN_MISE_VERSION in bin/lib/toolchains.sh,
+# and the two hashes here must match that release's SHASUMS256.txt;
+# test/test-toolchains.sh asserts both pins. The resolved version arrives as
+# the MISE_VERSION build arg.
+FROM base AS install-mise
+ARG MISE_VERSION=""
+RUN set -eu; \
+    mkdir -p /out/usr/local/bin; \
+    if [ -n "$MISE_VERSION" ]; then \
+      case "$(uname -m)" in \
+        x86_64) arch=x64; sha=05e5e54d05d5babc491f7eae3173a55d73a17101c0391d0d9102b09578db1119 ;; \
+        aarch64) arch=arm64; sha=a80d4acd501f0e48daee4d6575d77fbcc73148d6fbef2f95d2c4777e3f13cc57 ;; \
+        *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
+      esac; \
+      archive="/tmp/mise-v${MISE_VERSION}-linux-${arch}.tar.gz"; \
+      curl -fsSL -o "$archive" \
+        "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-${arch}.tar.gz"; \
+      printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -; \
+      tar -xzf "$archive" -C /tmp; \
+      install -m 0755 /tmp/mise/bin/mise /out/usr/local/bin/mise; \
+      strip --strip-unneeded /out/usr/local/bin/mise; \
+      rm -rf "$archive" /tmp/mise; \
+    fi
 
 FROM base AS install-cargo-deny
 ARG CARGO_DENY_VERSION=0.22.3
@@ -438,6 +491,7 @@ FROM base
 COPY --from=install-go /out/ /
 COPY --from=install-rust /out/ /
 COPY --from=install-shellcheck /out/ /
+COPY --from=install-mise /out/ /
 COPY --from=install-cargo-deny /out/ /
 COPY --from=install-slackcli /out/ /
 # The global puppeteer-core lands in /out/usr/local/lib/node_modules; COPY of a
@@ -479,10 +533,19 @@ ENV OPENCODE_DISABLE_AUTOUPDATE=1
 # From 1.6.3 the CLI honours 1 and on as well, but exactly true disables it on
 # every version that knows the variable.
 ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
+# File token storage keeps the CLI's login token in the mounted ~/.gemini
+# instead of an OS keyring, so a login made in the container survives
+# rebuilds (see docs/agy.md).
+ENV AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
 ENV UV_TOOL_DIR=/opt/uv-tools
 ENV UV_TOOL_BIN_DIR=/usr/local/bin
 ENV VIBE_ENABLE_SYSTEM_TRUST_STORE=true
+# The image pins Claude Code; a rebuild updates it. DISABLE_AUTOUPDATER also
+# stops Claude Code's background plugin update, so marketplaces that opt into
+# auto-update would otherwise stay at the version installed last;
+# FORCE_AUTOUPDATE_PLUGINS keeps that plugin update on.
 ENV DISABLE_AUTOUPDATER=1
+ENV FORCE_AUTOUPDATE_PLUGINS=1
 ARG VIBE_VERSION=""
 
 # ── Wolfi package updates ───────────────────────────────────────
@@ -660,6 +723,9 @@ RUN t=$(mktemp -d) \
  && rm -rf "$t"
 RUN chmod +x /usr/bin/git /usr/bin/docker /usr/local/bin/entrypoint.sh \
       /usr/local/bin/harness-session /etc/profile.d/harness-path.sh \
+    && mkdir -p /usr/local/lib/harness-docker/guard-bin \
+    && ln -sf /usr/bin/git /usr/local/lib/harness-docker/guard-bin/git \
+    && ln -sf /usr/bin/docker /usr/local/lib/harness-docker/guard-bin/docker \
     && ln -sf harness-session /usr/local/bin/claude-session \
     && ln -sf harness-session /usr/local/bin/codex-session \
     && ln -sf harness-session /usr/local/bin/pi-session \
