@@ -43,4 +43,313 @@ for args in 'origin --tags' '--follow-tags origin' '--mirror origin' 'origin ref
 tag_block origin feature refs/tags/v1.0
 GIT_PROTECTED_BRANCH_EXEMPT_REPOS=github.com/acme/widgets STUB_REMOTE_URL=git@github.com:acme/widgets.git tag_block origin refs/tags/v2.0
 tag_allow origin feature; tag_allow origin HEAD:refs/heads/feature; tag_allow
-echo 'git wrapper: ok'
+
+# End-to-end wrapper invocations against a stub that understands the global
+# options it needs to resolve config, aliases and remotes per -C directory.
+cat > "$TMP/git-e2e" <<'STUB'
+#!/bin/bash
+set -euo pipefail
+LOG="${STUB_LOG:-/dev/null}"
+{
+  printf 'CALL:'
+  for a in "$@"; do printf ' %s' "$a"; done
+  printf '\n'
+} >> "$LOG"
+
+cfg_keys=()
+cfg_vals=()
+cfg_set() {
+  cfg_keys+=("$1")
+  cfg_vals+=("$2")
+}
+cfg_get() {
+  local want="$1" i=${#cfg_keys[@]}
+  while [ "$i" -gt 0 ]; do
+    i=$((i - 1))
+    if [ "${cfg_keys[$i]}" = "$want" ]; then
+      printf '%s' "${cfg_vals[$i]}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+repo="."
+args=("$@")
+i=0
+while [ "$i" -lt "${#args[@]}" ]; do
+  a="${args[$i]}"
+  case "$a" in
+    -C)
+      repo="${args[$((i + 1))]}"
+      i=$((i + 2))
+      ;;
+    -c)
+      kv="${args[$((i + 1))]}"
+      cfg_set "${kv%%=*}" "${kv#*=}"
+      i=$((i + 2))
+      ;;
+    --git-dir|--work-tree|--namespace|--config-env|--exec-path|--super-prefix|--list-cmds|--attr-source|--shallow-file)
+      if [ "$a" = "--exec-path" ] && [ $((i + 1)) -ge "${#args[@]}" ]; then
+        printf '%s\n' "${STUB_EXEC_PATH:-/nonexistent}"
+        exit 0
+      fi
+      i=$((i + 2))
+      ;;
+    --git-dir=*|--work-tree=*|--namespace=*|--config-env=*|--exec-path=*|--super-prefix=*|--list-cmds=*|--attr-source=*)
+      if [ "$a" = "--list-cmds=builtins" ] && [ $((i + 1)) -ge "${#args[@]}" ]; then
+        printf '%s\n' add branch checkout clone commit config diff fetch log merge pull push rebase remote stash status tag whatchanged pack-redundant
+        exit 0
+      fi
+      if [ "$a" = "--list-cmds=deprecated" ] && [ $((i + 1)) -ge "${#args[@]}" ]; then
+        [ "${STUB_NO_DEPRECATED:-0}" = 1 ] && exit 129
+        printf '%s\n' pack-redundant whatchanged
+        exit 0
+      fi
+      i=$((i + 1))
+      ;;
+    -p|-P|--paginate|--no-pager|--bare|--no-replace-objects|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--no-optional-locks|--no-advice|--no-lazy-fetch|-v|--version|-h|--help|--html-path|--man-path|--info-path)
+      i=$((i + 1))
+      ;;
+    -*)
+      exit 129
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+rest=("${args[@]:i}")
+cmd="${rest[0]:-}"
+case "$cmd" in
+  config)
+    if [ "${rest[1]:-}" = "--get" ]; then
+      key="${rest[2]:-}"
+      if val=$(cfg_get "$key"); then
+        printf '%s\n' "$val"
+        exit 0
+      fi
+      if [ -f "$repo/config-aliases" ]; then
+        while IFS= read -r line; do
+          if [ "${line%%=*}" = "$key" ]; then
+            printf '%s\n' "${line#*=}"
+            exit 0
+          fi
+        done < "$repo/config-aliases"
+      fi
+    fi
+    exit 1
+    ;;
+  remote)
+    if [ "${rest[1]:-}" = "get-url" ]; then
+      dest="${rest[${#rest[@]} - 1]}"
+      if val=$(cfg_get "remote.$dest.pushurl"); then
+        printf '%s\n' "$val"
+        exit 0
+      fi
+      if [ -f "$repo/remote-url" ]; then
+        cat "$repo/remote-url"
+        exit 0
+      fi
+      if [ -n "${STUB_REMOTE_URL:-}" ]; then
+        printf '%s\n' "$STUB_REMOTE_URL"
+        exit 0
+      fi
+    fi
+    exit 2
+    ;;
+  symbolic-ref)
+    if [ -f "$repo/head-ref" ]; then
+      cat "$repo/head-ref"
+    else
+      printf '%s\n' "${STUB_HEAD_REF:-refs/heads/feature}"
+    fi
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+STUB
+chmod +x "$TMP/git-e2e"
+export STUB_LOG="$TMP/calls.log"
+export STUB_REMOTE_URL='git@github.com:acme/example.git'
+mkdir -p "$TMP/repo-example" "$TMP/repo-widgets" "$TMP/repo-alias"
+printf '%s\n' 'git@github.com:acme/example.git' > "$TMP/repo-example/remote-url"
+printf '%s\n' 'git@github.com:acme/widgets.git' > "$TMP/repo-widgets/remote-url"
+printf '%s\n' 'alias.p=push' > "$TMP/repo-alias/config-aliases"
+
+expect_block() {
+  local desc="$1"; shift
+  local out rc=0
+  out=$(GIT_REAL_OVERRIDE="$TMP/git-e2e" "$ROOT/scripts/git-wrapper.sh" "$@" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || { echo "should block: $desc ($*)" >&2; exit 1; }
+  case "$out" in
+    *"blocked inside this container"*) ;;
+    *) echo "blocked without guard message: $desc ($*): $out" >&2; exit 1 ;;
+  esac
+}
+expect_allow() {
+  local desc="$1"; shift
+  local out rc=0
+  out=$(GIT_REAL_OVERRIDE="$TMP/git-e2e" "$ROOT/scripts/git-wrapper.sh" "$@" 2>&1) || rc=$?
+  [ "$rc" -eq 0 ] || { echo "should allow: $desc ($*): rc=$rc $out" >&2; exit 1; }
+}
+expect_refuse() {
+  local desc="$1"; shift
+  local out rc=0
+  out=$(GIT_REAL_OVERRIDE="$TMP/git-e2e" "$ROOT/scripts/git-wrapper.sh" "$@" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || { echo "should refuse: $desc ($*)" >&2; exit 1; }
+  case "$out" in
+    *"refusing quoted alias"*) ;;
+    *) echo "refused without quoted-alias message: $desc ($*): $out" >&2; exit 1 ;;
+  esac
+}
+expect_error() {
+  local desc="$1" expected="$2"; shift 2
+  local out rc=0
+  out=$(GIT_REAL_OVERRIDE="$TMP/git-e2e" "$ROOT/scripts/git-wrapper.sh" "$@" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || { echo "should fail: $desc ($*)" >&2; exit 1; }
+  case "$out" in
+    *"$expected"*) ;;
+    *) echo "failed without expected message '$expected': $desc ($*): $out" >&2; exit 1 ;;
+  esac
+}
+
+# Leading global options before push must not bypass the guard.
+expect_block 'global -C' -C . push origin main
+expect_block 'global -c' -c x=y push origin main
+expect_block 'global --no-pager' --no-pager push origin main
+expect_block 'global -p' -p push origin main
+expect_block 'global -P' -P push origin main
+expect_block 'global --paginate' --paginate push origin main
+expect_block 'global --bare' --bare push origin main
+expect_block 'global --no-replace-objects' --no-replace-objects push origin main
+expect_block 'global --literal-pathspecs' --literal-pathspecs push origin main
+expect_block 'global --glob-pathspecs' --glob-pathspecs push origin main
+expect_block 'global --noglob-pathspecs' --noglob-pathspecs push origin main
+expect_block 'global --icase-pathspecs' --icase-pathspecs push origin main
+expect_block 'global --no-optional-locks' --no-optional-locks push origin main
+expect_block 'global --no-advice' --no-advice push origin main
+expect_block 'global --no-lazy-fetch' --no-lazy-fetch push origin main
+expect_block 'global --git-dir=' --git-dir=.git push origin main
+expect_block 'global --git-dir' --git-dir .git push origin main
+expect_block 'global --work-tree=' --work-tree=. push origin main
+expect_block 'global --work-tree' --work-tree . push origin main
+expect_block 'global --namespace=' --namespace=ns push origin main
+expect_block 'global --namespace' --namespace ns push origin main
+expect_block 'global --config-env=' --config-env=x=y push origin main
+expect_block 'global --config-env' --config-env x=y push origin main
+expect_block 'global --exec-path=' --exec-path=/tmp push origin main
+expect_block 'global --exec-path' --exec-path /tmp push origin main
+expect_block 'global --super-prefix=' --super-prefix=/tmp push origin main
+expect_block 'global --list-cmds=' --list-cmds=main push origin main
+expect_block 'global --attr-source=' --attr-source=HEAD push origin main
+expect_block 'chained globals' -C . -c x=y --no-pager push origin main
+
+# Allowed feature-branch pushes through global options.
+expect_allow 'global -C feature' -C . push origin feature
+expect_allow 'global -c feature' -c x=y push origin feature
+expect_allow 'global --no-pager feature' --no-pager push origin feature
+expect_allow 'chained globals feature' -C . -c x=y --no-pager push origin feature
+
+# Guard checks use the same global options as the real push.
+: > "$STUB_LOG"
+expect_block 'global -C check uses -C' -C "$TMP/repo-example" push origin main
+grep -Fq "CALL: -C $TMP/repo-example remote get-url --push --all origin" "$STUB_LOG" || {
+  echo "guard remote lookup did not receive -C: $(tr '\n' ';' < "$STUB_LOG")" >&2; exit 1;
+}
+: > "$STUB_LOG"
+expect_block 'global -c pushurl check' -c remote.origin.pushurl=git@github.com:acme/other.git push origin main
+grep -Fq "CALL: -c remote.origin.pushurl=git@github.com:acme/other.git remote get-url --push --all origin" "$STUB_LOG" || {
+  echo "guard remote lookup did not receive -c: $(tr '\n' ';' < "$STUB_LOG")" >&2; exit 1;
+}
+
+# -C selects a different repository for alias and remote resolution.
+GIT_PROTECTED_BRANCH_EXEMPT_REPOS='github.com/acme/widgets' \
+  expect_allow '-C exempt repo' -C "$TMP/repo-widgets" push origin main
+GIT_PROTECTED_BRANCH_EXEMPT_REPOS='github.com/acme/widgets' \
+  expect_block '-C non-exempt repo' -C "$TMP/repo-example" push origin main
+GIT_PROTECTED_BRANCH_EXEMPT_REPOS='github.com/acme/widgets' \
+  expect_allow 'pushurl override exempt' -c remote.origin.pushurl=git@github.com:acme/widgets.git push origin main
+GIT_PROTECTED_BRANCH_EXEMPT_REPOS='github.com/acme/widgets' \
+  expect_block 'pushurl override non-exempt' -c remote.origin.pushurl=git@github.com:acme/other.git push origin main
+
+# Plain aliases targeting push are expanded and guarded.
+expect_block 'alias from -c' -c alias.p=push p origin main
+expect_allow 'alias feature from -c' -c alias.p=push p origin feature
+expect_block 'alias with global option' -c alias.p='--no-pager push' p origin main
+expect_block 'alias chain' -c alias.p=push -c alias.q=p q origin main
+expect_allow 'alias chain feature' -c alias.p=push -c alias.q=p q origin feature
+expect_block 'alias from repo config' -C "$TMP/repo-alias" p origin main
+expect_allow 'alias from repo config feature' -C "$TMP/repo-alias" p origin feature
+: > "$STUB_LOG"
+expect_block 'repo config alias lookup uses -C' -C "$TMP/repo-alias" p origin main
+grep -Fq "CALL: -C $TMP/repo-alias config --get alias.p" "$STUB_LOG" || {
+  echo "guard alias lookup did not receive -C: $(tr '\n' ';' < "$STUB_LOG")" >&2; exit 1;
+}
+# Shell aliases stay with git/the wrapper.
+expect_allow 'shell alias left alone' -c alias.s='!git push' s origin main
+# An alias that shadows a builtin or external git-<cmd> is ignored by Git.
+expect_allow 'builtin alias shadow status' -c alias.status='status -sb' status
+expect_allow 'builtin alias shadow log' -c alias.log='log --oneline' log
+expect_allow 'builtin alias shadow pull' -c alias.pull='pull --rebase' pull
+expect_allow 'builtin alias shadow chain' -c alias.st=status -c alias.status='status -sb' st
+# Cycles that never reach push pass through for Git to report the loop.
+expect_allow 'self alias cycle passes through' -c alias.p=p p origin main
+expect_allow 'mutual alias cycle passes through' -c alias.p=q -c alias.q=p q origin main
+# Alias subsection form alias.<name>.command.
+expect_block 'alias subsection command' -c alias.p.command='push origin main' p
+expect_allow 'alias subsection feature' -c alias.p.command=push p origin feature
+# Both alias spellings are checked when set together.
+expect_block 'alias exact and subsection set' -c alias.p=status -c alias.p.command='push origin main' p
+expect_block 'alias subsection and exact set' -c alias.p.command='push origin main' -c alias.p=status p
+expect_allow 'alias exact and subsection feature' -c alias.p=status -c alias.p.command='push origin feature' p
+# An acyclic chain longer than the depth cap fails closed.
+expect_error 'acyclic chain past depth cap' 'alias expansion is too deep or ambiguous' \
+  -c alias.a1=a2 -c alias.a2=a3 -c alias.a3=a4 -c alias.a4=a5 -c alias.a5=a6 \
+  -c alias.a6=a7 -c alias.a7=a8 -c alias.a8=a9 -c alias.a9=push a1 origin main
+# Deprecated builtins can be aliased by Git and must still be guarded.
+expect_block 'deprecated builtin alias' -c alias.whatchanged='push origin main' whatchanged
+STUB_NO_DEPRECATED=1 expect_block 'deprecated fallback without list support' -c alias.whatchanged='push origin main' whatchanged
+# Quoted alias values containing push fail closed.
+expect_refuse 'alias double-quoted refspec' -c 'alias.p=push origin "main"' p
+expect_refuse 'alias single-quoted refspec' -c "alias.p=push origin 'HEAD:main'" p
+expect_refuse 'alias backslash' -c 'alias.p=push origin \main' p
+expect_refuse 'alias quoted push word' -c 'alias.p="push"' p origin main
+expect_refuse 'alias quoted global option' -c 'alias.p=-c "x.y=a b" push' p origin main
+# Harmless quoting after a plain builtin first word is allowed.
+expect_allow 'quoted stash push message' -c 'alias.sv=stash push -m "wip"' sv
+expect_allow 'quoted log format push text' -c 'alias.lp=log -1 --format="%h push"' lp
+# Quoting that hides the first word itself fails closed.
+expect_refuse 'alias obfuscated push double quote' -c 'alias.p=pu"sh"' p origin main
+expect_refuse 'alias obfuscated push backslash' -c 'alias.p=p\ush' p origin main
+expect_refuse 'alias chain quoted arguments' -c alias.p=push -c 'alias.q=p "origin"' q
+# Quoted chains that resolve to a non-push command pass through.
+expect_allow 'quoted alias chain to log format' -c alias.l='log --oneline' -c "alias.lf=l --format='%h %s'" lf
+expect_allow 'quoted alias chain to log author' -c alias.l='log --oneline' -c 'alias.lf=l --author="a"' lf
+expect_allow 'quoted alias chain to shell alias' -c 'alias.hi=!echo hi' -c "alias.h2=hi 'x y'" h2
+# Builtin list is computed once for a chain.
+: > "$STUB_LOG"
+expect_block 'alias chain builtin list once' -c alias.p=push -c alias.q=p q origin main
+[ "$(grep -Fc -- '--list-cmds=builtins' "$STUB_LOG" || true)" -eq 1 ] || {
+  echo "builtin list was not computed exactly once: $(tr '\n' ';' < "$STUB_LOG")" >&2; exit 1;
+}
+
+# Unknown leading options fail closed when push appears later.
+expect_block 'unknown option before push' --future-option push origin main
+expect_block 'unknown option with value before push' --future-option value push origin main
+expect_block 'unknown option after global -C' -C "$TMP/repo-example" --future-option push origin main
+expect_block 'unknown option reveals alias push' --future-option -c alias.p=push p origin main
+expect_block 'unknown option value then alias push' --future-option value -c alias.p=push p origin main
+expect_block 'shallow-file option before push' --shallow-file /tmp/not-a-shallow-file push origin main
+expect_block 'shallow-file empty then alias push' --shallow-file '' -c alias.p=push p origin main
+
+# Non-push commands still pass through byte-for-byte.
+: > "$STUB_LOG"
+expect_allow 'plain non-push passthrough' --no-pager status -s
+last_call=$(tail -n 1 "$STUB_LOG")
+[ "$last_call" = 'CALL: --no-pager status -s' ] || {
+  echo "non-push passthrough changed argv: $last_call" >&2; exit 1;
+}
+printf '%s\n' 'git wrapper: ok'

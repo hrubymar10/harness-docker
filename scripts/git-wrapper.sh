@@ -2,6 +2,13 @@
 set -euo pipefail
 
 GIT_REAL="${GIT_REAL_OVERRIDE:-/usr/libexec/git-real/git}"
+GW_GLOBAL_OPTS=()
+GW_PUSH_ARGS=()
+GW_BUILTINS_LOADED=0
+GW_BUILTINS=""
+GW_DEPRECATED=""
+GW_EXEC_PATH=""
+GW_ALIAS_VALUES=()
 
 # Normalize a refname to its full form. Short names (e.g. "main") are
 # interpreted as branches under refs/heads/. Anything already under refs/
@@ -71,7 +78,7 @@ __gw_is_branch_exempt_destination() {
   case "$destination" in *$'\n'*|*$'\r'*) return 1 ;; esac
   case "$destination" in
     *://*|*@*:*|*/*) urls="$destination" ;;
-    *) urls=$("$GIT_REAL" remote get-url --push --all "$destination" 2>/dev/null || true) ;;
+    *) urls=$("$GIT_REAL" ${GW_GLOBAL_OPTS[@]+"${GW_GLOBAL_OPTS[@]}"} remote get-url --push --all "$destination" 2>/dev/null || true) ;;
   esac
   [ -n "$urls" ] || return 1
   while IFS= read -r url; do
@@ -127,7 +134,7 @@ should_block_push() {
   # iff HEAD points at a protected ref.
   if [ "${#refspecs[@]}" -eq 0 ]; then
     local head_ref
-    head_ref=$("$GIT_REAL" symbolic-ref HEAD 2>/dev/null || echo "")
+    head_ref=$("$GIT_REAL" ${GW_GLOBAL_OPTS[@]+"${GW_GLOBAL_OPTS[@]}"} symbolic-ref HEAD 2>/dev/null || echo "")
     [ -z "$head_ref" ] && return 1
     __gw_is_protected_ref "$head_ref" && return 0
     return 1
@@ -206,26 +213,404 @@ should_block_tag_push() {
   return 1
 }
 
+# Parse leading Git global options from one argv. Sets:
+# __gw_parsed_globals (options collected), __gw_parsed_rest (subcommand and
+# args, or args starting at an unrecognised option), __gw_parsed_unknown (1 if
+# parsing stopped on an option we do not recognise).
+__gw_split_globals() {
+  __gw_parsed_globals=()
+  __gw_parsed_rest=()
+  __gw_parsed_unknown=0
+  local -a args=("$@")
+  local i=0 n=${#args[@]} arg
+
+  while [ "$i" -lt "$n" ]; do
+    arg="${args[$i]}"
+    case "$arg" in
+      -C|-c|--git-dir|--work-tree|--namespace|--config-env|--exec-path|--super-prefix|--list-cmds|--attr-source|--shallow-file)
+        __gw_parsed_globals+=("$arg")
+        if [ $((i + 1)) -lt "$n" ]; then
+          __gw_parsed_globals+=("${args[$((i + 1))]}")
+          i=$((i + 2))
+        else
+          i=$((i + 1))
+        fi
+        ;;
+      --git-dir=*|--work-tree=*|--namespace=*|--config-env=*|--exec-path=*|--super-prefix=*|--list-cmds=*|--attr-source=*)
+        __gw_parsed_globals+=("$arg")
+        i=$((i + 1))
+        ;;
+      -p|-P|--paginate|--no-pager|--bare|--no-replace-objects|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs|--no-optional-locks|--no-advice|--no-lazy-fetch|-v|--version|-h|--help|--html-path|--man-path|--info-path)
+        __gw_parsed_globals+=("$arg")
+        i=$((i + 1))
+        ;;
+      -*)
+        __gw_parsed_unknown=1
+        while [ "$i" -lt "$n" ]; do
+          __gw_parsed_rest+=("${args[$i]}")
+          i=$((i + 1))
+        done
+        return 0
+        ;;
+      *)
+        while [ "$i" -lt "$n" ]; do
+          __gw_parsed_rest+=("${args[$i]}")
+          i=$((i + 1))
+        done
+        return 0
+        ;;
+    esac
+  done
+  return 0
+}
+
+# Run the push guard with the collected global options and report the same
+# messages as before.
+__gw_enforce_push() {
+  if should_block_tag_push "$@"; then
+    echo "git push of tags is blocked inside this container" >&2
+    return 1
+  fi
+  if should_block_push "$@"; then
+    echo "git push to a protected branch is blocked inside this container" >&2
+    echo "Protected branches: ${GIT_PROTECTED_BRANCHES:-main master}" >&2
+    return 1
+  fi
+  return 0
+}
+
+# True when the token contains quoting or backslash characters that the
+# alias parser must not guess about.
+__gw_token_has_quote_or_backslash() {
+  case "$1" in
+    *"'"*|*'"'*|*\\*) return 0 ;;
+  esac
+  return 1
+}
+
+# True when an alias value contains quoting, a backslash or a newline.
+__gw_alias_has_quoting() {
+  case "$1" in
+    *"'"*|*'"'*|*\\*|*$'\n'*) return 0 ;;
+  esac
+  return 1
+}
+
+# True when the name is a Git builtin or an existing git-<name> command, so a
+# plain alias with that name is ignored by Git and must not be resolved here.
+# Deprecated builtins are excluded because Git still lets an alias with such a
+# name run. The builtin and deprecated lists are computed at most once per
+# call, only when an alias exists.
+__gw_is_git_builtin_or_command() {
+  local name="$1"
+  shift
+  if [ "$GW_BUILTINS_LOADED" -eq 0 ]; then
+    GW_BUILTINS=$("$GIT_REAL" ${1+"$@"} --list-cmds=builtins 2>/dev/null || true)
+    GW_DEPRECATED=$("$GIT_REAL" ${1+"$@"} --list-cmds=deprecated 2>/dev/null || true)
+    if [ -n "$GW_DEPRECATED" ]; then
+      GW_DEPRECATED="$GW_DEPRECATED
+pack-redundant
+whatchanged"
+    else
+      GW_DEPRECATED="pack-redundant
+whatchanged"
+    fi
+    GW_EXEC_PATH=$("$GIT_REAL" ${1+"$@"} --exec-path 2>/dev/null || true)
+    GW_BUILTINS_LOADED=1
+  fi
+  local line
+  while IFS= read -r line; do
+    if [ "$line" = "$name" ]; then
+      return 1
+    fi
+  done <<< "$GW_DEPRECATED"
+  while IFS= read -r line; do
+    if [ "$line" = "$name" ]; then
+      return 0
+    fi
+  done <<< "$GW_BUILTINS"
+  if command -v "git-$name" >/dev/null 2>&1; then
+    return 0
+  fi
+  if [ -n "$GW_EXEC_PATH" ] && [ -x "$GW_EXEC_PATH/git-$name" ]; then
+    return 0
+  fi
+  return 1
+}
+
+# Look up both alias spellings. Git can have alias.<name> and
+# alias.<name>.command set together, so both values must be considered.
+__gw_get_alias_values() {
+  local name="$1"
+  shift
+  GW_ALIAS_VALUES=()
+  local value
+  value=$("$GIT_REAL" ${1+"$@"} config --get "alias.$name" 2>/dev/null || true)
+  if [ -n "$value" ]; then
+    GW_ALIAS_VALUES+=("$value")
+  fi
+  value=$("$GIT_REAL" ${1+"$@"} config --get "alias.$name.command" 2>/dev/null || true)
+  if [ -n "$value" ]; then
+    GW_ALIAS_VALUES+=("$value")
+  fi
+  [ "${#GW_ALIAS_VALUES[@]}" -gt 0 ]
+}
+
+# Resolve one alias chain. Positional arguments are:
+#   depth cmd arg_count global_count visited_count args... globals... visited...
+# Returns 0 when an allowed push expansion was found (setting GW_GLOBAL_OPTS
+# and GW_PUSH_ARGS), 1 for no push expansion, and 2 when the guard must fail
+# closed.
+__gw_resolve_alias_step() {
+  local depth="$1" cmd="$2" argc="$3" gargc="$4" vc="$5"
+  shift 5
+  local -a args=() globals=() visited=()
+  local i
+  for ((i = 0; i < argc; i++)); do
+    args+=("$1")
+    shift
+  done
+  for ((i = 0; i < gargc; i++)); do
+    globals+=("$1")
+    shift
+  done
+  for ((i = 0; i < vc; i++)); do
+    visited+=("$1")
+    shift
+  done
+
+  local seen=0 v
+  for v in ${visited[@]+"${visited[@]}"}; do
+    if [ "$v" = "$cmd" ]; then
+      seen=1
+      break
+    fi
+  done
+  if [ "$seen" -eq 1 ]; then
+    return 1
+  fi
+  if [ "$depth" -ge 8 ]; then
+    echo "git push guard: alias expansion is too deep or ambiguous" >&2
+    return 2
+  fi
+
+  local -a values=()
+  if ! __gw_get_alias_values "$cmd" ${globals[@]+"${globals[@]}"}; then
+    return 1
+  fi
+  values=(${GW_ALIAS_VALUES[@]+"${GW_ALIAS_VALUES[@]}"})
+  if __gw_is_git_builtin_or_command "$cmd" ${globals[@]+"${globals[@]}"}; then
+    return 1
+  fi
+
+  local -a next_visited=(${visited[@]+"${visited[@]}"})
+  next_visited+=("$cmd")
+
+  local found_push=0 alias_val first_word token
+  local -a words=() parsed_globals=() parsed_rest=() new_globals=() new_args=()
+  for alias_val in ${values[@]+"${values[@]}"}; do
+    case "$alias_val" in
+      '!'*) continue ;;
+    esac
+
+    words=()
+    IFS=$' \t\n' read -r -a words -d '' <<< "$alias_val" || true
+    [ "${#words[@]}" -gt 0 ] || continue
+
+    __gw_split_globals ${words[@]+"${words[@]}"}
+    parsed_globals=(${__gw_parsed_globals[@]+"${__gw_parsed_globals[@]}"})
+    parsed_rest=(${__gw_parsed_rest[@]+"${__gw_parsed_rest[@]}"})
+    local parsed_unknown="$__gw_parsed_unknown"
+    local gcount="${#parsed_globals[@]}"
+    [ "${#parsed_rest[@]}" -gt 0 ] || continue
+
+    local special=0
+    for ((i = 0; i < gcount; i++)); do
+      token="${words[$i]}"
+      if __gw_token_has_quote_or_backslash "$token"; then
+        special=1
+        break
+      fi
+    done
+    first_word="${parsed_rest[0]}"
+    if [ "$special" -eq 0 ] && __gw_token_has_quote_or_backslash "$first_word"; then
+      special=1
+    fi
+    if [ "$special" -eq 1 ]; then
+      echo "git push guard: refusing quoted alias that may hide a push" >&2
+      return 2
+    fi
+
+    if [ "$parsed_unknown" -ne 0 ]; then
+      local push_at=-1
+      for ((i = 0; i < ${#parsed_rest[@]}; i++)); do
+        if [ "${parsed_rest[$i]}" = "push" ]; then
+          push_at=$i
+          break
+        fi
+      done
+      if [ "$push_at" -ge 0 ]; then
+        echo "git push guard: refusing alias with an unknown leading option before push" >&2
+        return 2
+      fi
+      continue
+    fi
+
+    new_globals=(${globals[@]+"${globals[@]}"})
+    for ((i = 0; i < gcount; i++)); do
+      new_globals+=("${parsed_globals[$i]}")
+    done
+    new_args=()
+    for ((i = 1; i < ${#parsed_rest[@]}; i++)); do
+      new_args+=("${parsed_rest[$i]}")
+    done
+    for ((i = 0; i < ${#args[@]}; i++)); do
+      new_args+=("${args[$i]}")
+    done
+
+    if [ "$first_word" = "push" ]; then
+      if __gw_alias_has_quoting "$alias_val"; then
+        echo "git push guard: refusing quoted alias that may hide a push" >&2
+        return 2
+      fi
+      GW_GLOBAL_OPTS=(${new_globals[@]+"${new_globals[@]}"})
+      if ! __gw_enforce_push ${new_args[@]+"${new_args[@]}"}; then
+        return 2
+      fi
+      GW_PUSH_ARGS=(${new_args[@]+"${new_args[@]}"})
+      found_push=1
+      continue
+    fi
+
+    if __gw_is_git_builtin_or_command "$first_word" ${new_globals[@]+"${new_globals[@]}"}; then
+      continue
+    fi
+
+    if __gw_get_alias_values "$first_word" ${new_globals[@]+"${new_globals[@]}"}; then
+      local sub_status=0
+      __gw_resolve_alias_step $((depth + 1)) "$first_word" "${#new_args[@]}" "${#new_globals[@]}" "${#next_visited[@]}" ${new_args[@]+"${new_args[@]}"} ${new_globals[@]+"${new_globals[@]}"} ${next_visited[@]+"${next_visited[@]}"} || sub_status=$?
+      if [ "$sub_status" -eq 2 ]; then
+        return 2
+      fi
+      if [ "$sub_status" -eq 0 ]; then
+        if __gw_alias_has_quoting "$alias_val"; then
+          echo "git push guard: refusing quoted alias that may hide a push" >&2
+          return 2
+        fi
+        found_push=1
+      fi
+    fi
+  done
+
+  [ "$found_push" -eq 1 ] && return 0
+  return 1
+}
+
+# If the subcommand is a plain alias that expands to push, set GW_GLOBAL_OPTS
+# and GW_PUSH_ARGS for the guard and return 0. Return 1 for no push alias and
+# 2 when the guard must fail closed.
+__gw_resolve_alias_push() {
+  local cmd="$1"
+  shift
+  local -a args=("$@")
+  local -a globals=(${GW_GLOBAL_OPTS[@]+"${GW_GLOBAL_OPTS[@]}"})
+  local -a visited=()
+  __gw_resolve_alias_step 0 "$cmd" "${#args[@]}" "${#globals[@]}" "${#visited[@]}" ${args[@]+"${args[@]}"} ${globals[@]+"${globals[@]}"} ${visited[@]+"${visited[@]}"}
+}
+
 # When sourced (e.g. by tests), expose the functions and stop here. Without
 # this guard the `exec` below would replace the test process with git.
 if [ "${BASH_SOURCE[0]:-$0}" != "$0" ]; then
   return 0
 fi
 
-# Block push to protected branches and any push that includes tags.
-if [ "${1:-}" = "push" ]; then
-  shift
-  if should_block_tag_push "$@"; then
-    echo "git push of tags is blocked inside this container" >&2
-    exit 1
+__gw_split_globals "$@"
+globals=(${__gw_parsed_globals[@]+"${__gw_parsed_globals[@]}"})
+rest=(${__gw_parsed_rest[@]+"${__gw_parsed_rest[@]}"})
+
+if [ "$__gw_parsed_unknown" -eq 1 ]; then
+  # An unrecognised leading option must not hide a later push behind a value
+  # we cannot parse. Guard a literal push token, then let git report the
+  # unknown option if the guard allows it.
+  push_index=-1
+  for ((i = 0; i < ${#rest[@]}; i++)); do
+    if [ "${rest[$i]}" = "push" ]; then
+      push_index=$i
+      break
+    fi
+  done
+  if [ "$push_index" -ge 0 ]; then
+    GW_GLOBAL_OPTS=(${globals[@]+"${globals[@]}"})
+    GW_PUSH_ARGS=()
+    for ((i = push_index + 1; i < ${#rest[@]}; i++)); do
+      GW_PUSH_ARGS+=("${rest[$i]}")
+    done
+    __gw_enforce_push ${GW_PUSH_ARGS[@]+"${GW_PUSH_ARGS[@]}"} || exit 1
   fi
-  if should_block_push "$@"; then
-    echo "git push to a protected branch is blocked inside this container" >&2
-    echo "Protected branches: ${GIT_PROTECTED_BRANCHES:-main master}" >&2
-    exit 1
-  fi
-  exec "$GIT_REAL" push "$@"
+
+  # The unknown option may be a flag or take a separate value. Parse the
+  # remaining tokens both ways and guard any push or push alias they reveal.
+  for unknown_offset in 1 2; do
+    if [ "$unknown_offset" -le "${#rest[@]}" ]; then
+      cand_tokens=()
+      for ((i = unknown_offset; i < ${#rest[@]}; i++)); do
+        cand_tokens+=("${rest[$i]}")
+      done
+      __gw_split_globals ${cand_tokens[@]+"${cand_tokens[@]}"}
+      if [ "$__gw_parsed_unknown" -eq 0 ] && [ "${#__gw_parsed_rest[@]}" -gt 0 ]; then
+        cand_globals=(${globals[@]+"${globals[@]}"})
+        for ((i = 0; i < ${#__gw_parsed_globals[@]}; i++)); do
+          cand_globals+=("${__gw_parsed_globals[$i]}")
+        done
+        cand_cmd="${__gw_parsed_rest[0]}"
+        cand_args=()
+        for ((i = 1; i < ${#__gw_parsed_rest[@]}; i++)); do
+          cand_args+=("${__gw_parsed_rest[$i]}")
+        done
+        GW_GLOBAL_OPTS=(${cand_globals[@]+"${cand_globals[@]}"})
+        if [ "$cand_cmd" = "push" ]; then
+          __gw_enforce_push ${cand_args[@]+"${cand_args[@]}"} || exit 1
+        elif __gw_resolve_alias_push "$cand_cmd" ${cand_args[@]+"${cand_args[@]}"}; then
+          __gw_enforce_push ${GW_PUSH_ARGS[@]+"${GW_PUSH_ARGS[@]}"} || exit 1
+        else
+          alias_status=$?
+          if [ "$alias_status" -eq 2 ]; then
+            exit 1
+          fi
+        fi
+      fi
+    fi
+  done
+  exec "$GIT_REAL" "$@"
 fi
 
-# All other git commands pass through.
+if [ "${#rest[@]}" -eq 0 ]; then
+  exec "$GIT_REAL" "$@"
+fi
+
+cmd="${rest[0]}"
+cmd_args=()
+for ((i = 1; i < ${#rest[@]}; i++)); do
+  cmd_args+=("${rest[$i]}")
+done
+
+# Block push to protected branches and any push that includes tags.
+if [ "$cmd" = "push" ]; then
+  GW_GLOBAL_OPTS=(${globals[@]+"${globals[@]}"})
+  __gw_enforce_push ${cmd_args[@]+"${cmd_args[@]}"} || exit 1
+  exec "$GIT_REAL" ${globals[@]+"${globals[@]}"} push ${cmd_args[@]+"${cmd_args[@]}"}
+fi
+
+# Expand plain aliases that target push so the guard sees the real push args.
+GW_GLOBAL_OPTS=(${globals[@]+"${globals[@]}"})
+if __gw_resolve_alias_push "$cmd" ${cmd_args[@]+"${cmd_args[@]}"}; then
+  __gw_enforce_push ${GW_PUSH_ARGS[@]+"${GW_PUSH_ARGS[@]}"} || exit 1
+else
+  alias_status=$?
+  if [ "$alias_status" -eq 2 ]; then
+    exit 1
+  fi
+fi
+
+# All other git commands pass through unchanged.
 exec "$GIT_REAL" "$@"

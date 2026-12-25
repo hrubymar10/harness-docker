@@ -27,15 +27,32 @@ The initial defense-in-depth helpers are:
 - the Git configuration and wrappers, which provide an explicit place for
   push-policy enforcement. The guarded Git command rejects tag publication and
   pushes to configured protected branches, while its explicitly named real
-  binary remains available for deliberate bypass. Every `/usr/libexec/git-core`
-  entry and `/usr/bin/git-*` symlink except `git` and `git-push` points at that
-  real binary so local fetch, clone and `ls-remote` keep argv[0] dispatch.
-  `/usr/bin/git` and `git-core/git` stay on the wrapper, and `git-core/git-push`
-  is a shim that runs `/usr/bin/git push`, so hook, `!` alias, script-subcommand
-  and dashed `git-push` invocations still reach the guard. The remaining bypass
-  is a direct call to the real binary or a plumbing helper such as
-  `git-send-pack` or the transport helpers, the same exposure as calling the
-  real binary.
+  binary remains available for deliberate bypass. The wrapper parses Git's
+  leading global options before finding the subcommand, runs its remote and
+  ref checks with those same options, and expands plain aliases (including
+  chained aliases and both `alias.<name>` and `alias.<name>.command` values)
+  that target `push`, so `-C`, `-c`, `--git-dir`, pager flags and plain
+  aliases cannot hide a push. Aliases that shadow a builtin or existing
+  `git-<cmd>` command are left to Git, except deprecated builtins, which Git
+  still lets aliases shadow and which remain guarded. A real alias cycle that
+  never reaches `push` passes through for Git to report, while an acyclic
+  chain past the expansion depth cap fails closed. Quoting or backslashes
+  touching an alias's leading globals or first word fail closed; a plain
+  unquoted non-push builtin first word passes through whatever quoting
+  follows, a first word of `push` refuses quoted arguments, and a first word
+  of another alias resolves the chain first and refuses later quoting only
+  when the chain reaches `push`. Unknown leading options with a later `push`
+  or push alias fail closed, and `!` shell aliases still run through the
+  wrapper.
+  Every `/usr/libexec/git-core` entry and `/usr/bin/git-*` symlink except `git`
+  and `git-push` points at that real binary so local fetch, clone and
+  `ls-remote` keep argv[0] dispatch. `/usr/bin/git` and `git-core/git` stay on
+  the wrapper, and `git-core/git-push` is a shim that runs `/usr/bin/git push`,
+  so hook, `!` alias, script-subcommand and dashed `git-push` invocations still
+  reach the guard. The remaining bypass is a direct call to the real binary or
+  a plumbing helper such as `git-send-pack` or the transport helpers, the same
+  exposure as calling the real binary. Server-side branch protection remains
+  authoritative.
 
 The entrypoint may copy mounted Git credentials, CLI tokens, signing keys, and
 other host configuration into the sandbox user's home. Those values are

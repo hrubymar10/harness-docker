@@ -631,6 +631,12 @@ RUN t=$(mktemp -d) \
  && if git push "$t/remote.git" HEAD:refs/heads/master >/dev/null 2>&1; then \
       echo "push guard did not block a protected branch" >&2; exit 1; \
     fi \
+ && if git -C . push "$t/remote.git" HEAD:refs/heads/master >/dev/null 2>&1; then \
+      echo "push guard did not block a -C push" >&2; exit 1; \
+    fi \
+ && if git -c alias.p=push p "$t/remote.git" HEAD:refs/heads/master >/dev/null 2>&1; then \
+      echo "push guard did not block a plain alias push" >&2; exit 1; \
+    fi \
  && if git -c alias.p='!git push' p "$t/remote.git" HEAD:refs/heads/master \
         >/dev/null 2>&1; then \
       echo "push guard did not block a ! alias push" >&2; exit 1; \
