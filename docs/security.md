@@ -26,8 +26,107 @@ The initial defense-in-depth helpers are:
   `system prune` and `image prune` stays blocked; and
 - the Git configuration and wrappers, which provide an explicit place for
   push-policy enforcement. The guarded Git command rejects tag publication and
-  pushes to configured protected branches, while its explicitly named real
-  binary remains available for deliberate bypass. The wrapper parses Git's
+  pushes to configured protected branches, except when every resolved push
+  destination takes one of two strict forms and meets every remaining rule;
+  anything else stays guarded. The destination is either (a) a literal
+  absolute path argument starting with `/` — git refuses a remote name that
+  starts with a slash, so no remote lookup happens and the path itself is
+  checked, and a destination containing a newline keeps the guard (a
+  trailing newline would be stripped while the path is read, so the
+  checked path could differ from the one git pushes to) — or (b) a remote
+  name of letters, digits, dots, underscores and
+  hyphens only (no slash, no colon), whose configured `pushurl`,
+  `remote.<name>.vcs` and `remote.<name>.receivepack` are
+  completely absent (any value, even an empty one, keeps the guard; a
+  `vcs` key hands the push to a `git-remote-<vcs>` helper that decides
+  the destination itself, and a `receivepack` key chooses the program —
+  and through it the repository — that receives the push) and
+  whose configured `url` has exactly one value, read NUL-delimited with
+  `config -z --get-all` the way git prints it (each NUL-terminated record
+  is a bare value with no key, so a value containing a newline cannot be
+  mistaken for well-formed output). That single value must contain no
+  newline and be an absolute path starting with `/`. No `file://` URL is
+  exempt, no remote name with a slash or colon is exempt, no second `url`
+  value is exempt, and every relative path or URL stays guarded, wherever
+  git would resolve it from; a colon before the first slash in a URL means
+  a remote host, so `backup:repo.git` stays guarded whether or not a
+  `backup/` directory exists. No insteadOf or pushInsteadOf rule whose
+  value could prefix the destination may exist in the effective
+  configuration — git matches a rule's value as a prefix of the URL, and
+  an exempt destination always starts with `/`, so only an empty value
+  (it matches every URL) or one starting with `/` can redirect such a
+  push; a rule for a network prefix, such as the `https://github.com/`
+  rewrite a code-host login installs, is unrelated and harmless. The
+  values are read with one NUL-delimited lookup over every scope,
+  `-c` included; a value containing a newline, an unexpected record
+  shape, anything it returns that could prefix the destination, and a
+  failed lookup all keep the guard. The path (after `readlink -f`,
+  resolving `..`, redundant slashes and symlinks) must be an existing
+  bare repository directory — `HEAD` a regular file, `objects` and
+  `refs` directories, and no `.git`
+  inside, which rules out every linked worktree's gitfile and every
+  non-bare checkout — and its own config must set `core.bare` to `true`,
+  read with the resolved path as `--git-dir` (a checkout's `.git`
+  directory passes the shape checks but its config says `bare = false`),
+  and, using the path as typed before resolution with
+  its trailing slashes stripped, neither `<path>.git` nor
+  `<path>.git/.git` may exist, closing the suffix lookups git would also
+  try. The store the push would write to must be the one that was
+  checked: a `commondir` file (how a linked worktree points at its real
+  repository) keeps the guard, and so does any of `objects`, `refs`,
+  `refs/heads`, `refs/tags`, and `packed-refs` or `HEAD` when they exist,
+  that resolves through `readlink -f` outside the repository. There must
+  also be no symlink anywhere in the ref or object store: a symlink
+  deeper in the tree, such as `refs/tags/release` pointing at another
+  repository's `refs`, would let a refspec path like
+  `refs/tags/release/main` write outside the checked tree, so any
+  symlink below `refs` or `objects` keeps the guard. A reftable-format
+  repository keeps its refs in a `reftable` directory the loose-refs
+  checks do not cover, so a `reftable` entry of any kind keeps the
+  guard. The scope
+  is `readlink -f /tmp` or, when `TMPDIR` is set, non-empty
+  and absolute, `readlink -f "$TMPDIR"`; an unset or empty `TMPDIR` is
+  skipped, a relative `TMPDIR` is never a root (it resolves against the
+  working directory and would exempt the cwd tree), a `TMPDIR` that cannot
+  be resolved fails closed, and a destination outside that scope — other
+  local paths such as a home checkout, `/tmpfoo/x`, a `/tmp` symlink
+  pointing outside, a path that cannot be resolved — keeps every block, as
+  do network URLs. The destination parser runs an explicit allowlist over
+  every argument, before and after the destination alike: only valueless
+  options may appear anywhere on the command line — short clusters made
+  only of the letters `f u q v n d` (force, set-upstream, quiet, verbose,
+  dry-run, delete), and the exact long options `--force`,
+  `--force-with-lease` (exact token, no `=`), `--tags`, `--follow-tags`,
+  `--all`, `--branches`, `--mirror`, `--delete`, `--set-upstream`,
+  `--quiet`, `--verbose`, `--dry-run`, `--no-verify`, `--atomic`,
+  `--prune`, `--porcelain`, `--progress`, `--no-progress`, `--thin`,
+  `--no-thin`. Anything else that starts with `-` keeps the guard: a
+  value-taking option (`--receive-pack`, `--exec`, `--repo`,
+  `--push-option`, `-o`) could read the destination as its value, an
+  abbreviation or `--opt=value` form of one does the same, an unknown
+  option cannot be trusted at all, and a bare `-` is a positional (a
+  remote named `-`) this parser could never tell from an option. No value
+  is ever skipped or consumed, so a destination after such a token is
+  never trusted, and an option after the destination cannot redirect the
+  push either (`--receive-pack`/`--exec` after the refspecs choose the
+  program — and through it the repository — that receives the push).
+  `--` switches to positional-only mode, and a destination containing a
+  newline stays guarded (the command substitution reading it would strip
+  trailing newlines, so the checked path could differ from the one git
+  pushes to). Behind that parser, the branch and tag guards read the
+  command line the way git does: `-o`, `--push-option`, `--receive-pack`,
+  `--exec` and `--repo` consume the value that follows them, so no value
+  is mistaken for a remote or a refspec.
+  Every
+  lookup runs with the push's own global options through a single guarded
+  helper, so a lookup that re-enters the wrapper stops it outright, and
+  any unexpected lookup status keeps the guard (a status of 1 only means
+  the key is absent). The two temporary directories are exempt because
+  what lives there is disposable: repositories under `/tmp` or `$TMPDIR`
+  are test scaffolding that the next run replaces, so a forced or
+  mistaken push into one destroys nothing worth keeping, while its
+  explicitly named real binary remains available for deliberate bypass.
+  The wrapper parses Git's
   leading global options before finding the subcommand, runs its remote and
   ref checks with those same options, and expands plain aliases (including
   chained aliases and both `alias.<name>` and `alias.<name>.command` values)

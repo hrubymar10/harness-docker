@@ -22,7 +22,7 @@ The socket proxy validates ordinary binds and `Type: bind` mounts, but it does n
 
 **Severity:** Low
 
-The Git wrapper blocks pushes only to configured protected branches (`main` and `master` by default) and blocks tag publication. It allows normal and force pushes to other branches.
+The Git wrapper blocks pushes only to configured protected branches (`main` and `master` by default) and blocks tag publication. It allows normal and force pushes to other branches, and it exempts a push only when the only options on its command line are valueless ones from an explicit allowlist (short clusters of the letters `f u q v n d`, and the exact valueless long options), and its destination is a literal absolute path (with no newline anywhere in it), or a remote name whose single configured `url` value is a newline-free absolute path with no `pushurl`, `remote.<name>.vcs` and no `remote.<name>.receivepack` at all, and the resolved path is an existing bare repository under `/tmp` or, when `TMPDIR` is set, non-empty and absolute, `$TMPDIR`, with `core.bare` set to `true` in that repository's own config and no insteadOf or pushInsteadOf rule whose value could prefix the destination (an empty value or one starting with `/`; a network-prefix rewrite like the one a code-host login installs is unrelated and harmless) anywhere in the configuration; no `file://` URL, relative destination, worktree, checkout, commondir, outside-resolving ref store or suffix lookup is ever exempt, and everything else stays guarded. The exact scope and its fail-closed edges are documented in `docs/security.md`.
 
 **Impact:** A harness can rewrite any non-protected remote branch its credentials may update.
 

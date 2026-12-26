@@ -616,9 +616,15 @@ RUN for link in $(find /usr/libexec/git-core -mindepth 1 -maxdepth 1 -type l); d
       fi; \
     done
 # Regression checks: local ls-remote/clone and the /usr/bin transport helper
-# must dispatch, and the push guard must still block direct, `!` alias and
-# pre-push hook pushes.
+# must dispatch; the push guard must refuse every protected-branch push to
+# the local bare repository /root/.outside.git — direct, through -C, a plain
+# alias, a ! alias, !git-push and a pre-push hook — and print the guard's
+# "blocked inside this container" message, which proves the guard (not the
+# unreachable network) refused. A protected-branch push to a bare repository
+# under /tmp is now exempt. The pre-push hook probes /root/.outside.git, so
+# the /tmp exemption cannot turn the probe into a pass.
 RUN t=$(mktemp -d) \
+ && git init -q --bare /root/.outside.git \
  && git init -q "$t/src" \
  && git -C "$t/src" -c user.name=check -c user.email=check@example.invalid \
       commit -q --allow-empty -m init \
@@ -628,36 +634,51 @@ RUN t=$(mktemp -d) \
  && test -f "$t/clone/.git/HEAD" \
  && git init -q --bare "$t/remote.git" \
  && cd "$t/clone" \
- && if git push "$t/remote.git" HEAD:refs/heads/master >/dev/null 2>&1; then \
+ && if out="$(git push /root/.outside.git HEAD:refs/heads/master 2>&1)"; then \
       echo "push guard did not block a protected branch" >&2; exit 1; \
+    elif ! printf '%s' "$out" | grep -q 'blocked inside this container'; then \
+      echo "push guard refused for the wrong reason" >&2; \
+      printf '%s\n' "$out" >&2; exit 1; \
     fi \
- && if git -C . push "$t/remote.git" HEAD:refs/heads/master >/dev/null 2>&1; then \
+ && if out="$(git -C . push /root/.outside.git HEAD:refs/heads/master 2>&1)"; then \
       echo "push guard did not block a -C push" >&2; exit 1; \
+    elif ! printf '%s' "$out" | grep -q 'blocked inside this container'; then \
+      echo "push guard refused for the wrong reason" >&2; \
+      printf '%s\n' "$out" >&2; exit 1; \
     fi \
- && if git -c alias.p=push p "$t/remote.git" HEAD:refs/heads/master >/dev/null 2>&1; then \
+ && if out="$(git -c alias.p=push p /root/.outside.git HEAD:refs/heads/master 2>&1)"; then \
       echo "push guard did not block a plain alias push" >&2; exit 1; \
+    elif ! printf '%s' "$out" | grep -q 'blocked inside this container'; then \
+      echo "push guard refused for the wrong reason" >&2; \
+      printf '%s\n' "$out" >&2; exit 1; \
     fi \
- && if git -c alias.p='!git push' p "$t/remote.git" HEAD:refs/heads/master \
-        >/dev/null 2>&1; then \
+ && if out="$(git -c alias.p='!git push' p /root/.outside.git HEAD:refs/heads/master 2>&1)"; then \
       echo "push guard did not block a ! alias push" >&2; exit 1; \
+    elif ! printf '%s' "$out" | grep -q 'blocked inside this container'; then \
+      echo "push guard refused for the wrong reason" >&2; \
+      printf '%s\n' "$out" >&2; exit 1; \
     fi \
- && if git -c alias.p='!git-push' p "$t/remote.git" HEAD:refs/heads/master \
-        >/dev/null 2>&1; then \
+ && if out="$(git -c alias.p='!git-push' p /root/.outside.git HEAD:refs/heads/master 2>&1)"; then \
       echo "push guard did not block a !git-push alias" >&2; exit 1; \
+    elif ! printf '%s' "$out" | grep -q 'blocked inside this container'; then \
+      echo "push guard refused for the wrong reason" >&2; \
+      printf '%s\n' "$out" >&2; exit 1; \
     fi \
  && printf '%s\n' \
       '#!/bin/sh' \
-      'if git push --no-verify "$1" HEAD:refs/heads/master >/dev/null 2>&1; then' \
+      'out=$(git push --no-verify /root/.outside.git HEAD:refs/heads/master 2>&1) || true' \
+      'printf %s "$out" | grep -q "blocked inside this container" || {' \
       '  echo "push guard did not block a hook push" >&2' \
       '  exit 1' \
-      'fi' \
+      '}' \
       'exit 0' \
       > "$t/clone/.git/hooks/pre-push" \
  && chmod +x "$t/clone/.git/hooks/pre-push" \
+ && git push "$t/remote.git" HEAD:refs/heads/master >/dev/null \
+ && test -n "$(git ls-remote --heads "$t/remote.git" refs/heads/master)" \
  && git push "$t/remote.git" HEAD:refs/heads/feature >/dev/null \
- && test -z "$(git ls-remote --heads "$t/remote.git" refs/heads/master)" \
  && test -n "$(git ls-remote --heads "$t/remote.git" refs/heads/feature)" \
- && rm -rf "$t"
+ && rm -rf "$t" /root/.outside.git
 RUN chmod +x /usr/bin/git /usr/bin/docker /usr/local/bin/entrypoint.sh \
       /usr/local/bin/harness-session /etc/profile.d/harness-path.sh \
     && ln -sf harness-session /usr/local/bin/claude-session \
