@@ -345,6 +345,78 @@ expect_block 'unknown option value then alias push' --future-option value -c ali
 expect_block 'shallow-file option before push' --shallow-file /tmp/not-a-shallow-file push origin main
 expect_block 'shallow-file empty then alias push' --shallow-file '' -c alias.p=push p origin main
 
+# Startup guards: the wrapper must refuse a GIT_REAL that resolves back to
+# the wrapper itself (copy, symlink, or an in-container wrapper path) and a
+# nesting depth past the cap, before any git call can re-enter the wrapper.
+expect_guard_refuse() {
+  local desc="$1" expected="$2"; shift 2
+  local out rc=0
+  out=$(python3 "$ROOT/test/run-with-timeout.py" 10 "$ROOT/scripts/git-wrapper.sh" "$@" 2>&1) || rc=$?
+  [ "$rc" -ne 0 ] || { echo "should refuse: $desc ($*)" >&2; exit 1; }
+  case "$out" in
+    *"$expected"*) ;;
+    *) echo "refused without expected message '$expected': $desc: $out" >&2; exit 1 ;;
+  esac
+}
+cp "$ROOT/scripts/git-wrapper.sh" "$TMP/wrapper-copy"
+ln -sf "$ROOT/scripts/git-wrapper.sh" "$TMP/wrapper-link"
+GIT_REAL_OVERRIDE="$TMP/wrapper-copy" \
+  expect_guard_refuse 'GIT_REAL is a copy of the wrapper' 'resolves to the wrapper itself' status
+GIT_REAL_OVERRIDE="$TMP/wrapper-link" \
+  expect_guard_refuse 'GIT_REAL is a symlink to the wrapper' 'resolves to the wrapper itself' status
+GIT_REAL_OVERRIDE=/usr/bin/git \
+  expect_guard_refuse 'GIT_REAL is the wrapper path' 'resolves to the wrapper itself' status
+GIT_REAL_OVERRIDE=/usr/libexec/git-core/git \
+  expect_guard_refuse 'GIT_REAL is the git-core wrapper symlink' 'resolves to the wrapper itself' status
+GW_DEPTH=17 GIT_REAL_OVERRIDE="$TMP/git-e2e" \
+  expect_guard_refuse 'GW_DEPTH past the cap' 'nested git wrapper depth exceeded' status
+GW_DEPTH=nope GIT_REAL_OVERRIDE="$TMP/git-e2e" \
+  expect_guard_refuse 'GW_DEPTH not a number' 'GW_DEPTH is not a number of at most three digits' status
+GW_DEPTH=020 GIT_REAL_OVERRIDE="$TMP/git-e2e" \
+  expect_guard_refuse 'GW_DEPTH octal-looking past the cap' 'nested git wrapper depth exceeded' status
+GW_DEPTH=017 GIT_REAL_OVERRIDE="$TMP/git-e2e" \
+  expect_guard_refuse 'GW_DEPTH leading zero past the cap' 'nested git wrapper depth exceeded' status
+GW_DEPTH=000000000000000000000000009 GIT_REAL_OVERRIDE="$TMP/git-e2e" \
+  expect_guard_refuse 'GW_DEPTH overlong value' 'GW_DEPTH is not a number of at most three digits' status
+GW_DEPTH=15 GIT_REAL_OVERRIDE="$TMP/git-e2e" expect_allow 'GW_DEPTH under the cap passes through' status
+# Sourced mode must hit the same guard before its early return: a symlink
+# whose readlink -f equals the wrapper's own realpath is refused.
+rc=0
+out=$(GIT_REAL_OVERRIDE="$TMP/wrapper-link" python3 "$ROOT/test/run-with-timeout.py" 10 bash -c '. "$1"' _ "$ROOT/scripts/git-wrapper.sh" 2>&1) || rc=$?
+[ "$rc" -ne 0 ] || { echo 'should refuse: sourced mode with symlink GIT_REAL' >&2; exit 1; }
+case "$out" in
+  *"resolves to the wrapper itself"*) ;;
+  *) echo "refused without recursion message in sourced mode: $out" >&2; exit 1 ;;
+esac
+
+# Fan-out regression: a GIT_REAL_OVERRIDE shim that execs the wrapper again
+# evades the realpath check, so every internal lookup would re-enter the
+# wrapper. With the GW_INTERNAL marker each re-entered wrapper exits 86 and
+# the first lookup aborts the whole command, so the shim must be entered only
+# a handful of times, not once per lookup per level. The shim lives in the
+# test's own mktemp dir and the whole probe runs under the repo timeout
+# runner, which kills the process group; it must never be run ad hoc.
+shim_dir=$(mktemp -d)
+cat > "$shim_dir/shim-git" <<SHIM
+#!/bin/bash
+printf 'x' >> "$shim_dir/shim-count"
+exec bash "$ROOT/scripts/git-wrapper.sh" "\$@"
+SHIM
+chmod +x "$shim_dir/shim-git"
+rc=0
+out=$(GW_DEPTH=0 GIT_REAL_OVERRIDE="$shim_dir/shim-git" \
+  python3 "$ROOT/test/run-with-timeout.py" 20 "$ROOT/scripts/git-wrapper.sh" -c x=y status 2>&1) || rc=$?
+[ "$rc" -ne 0 ] || { echo 'should refuse: fan-out shim' >&2; exit 1; }
+case "$out" in
+  *"refusing to run"*) ;;
+  *) echo "fan-out shim refused without guard message: $out" >&2; exit 1 ;;
+esac
+shim_entries=$(wc -c < "$shim_dir/shim-count" 2>/dev/null || echo 0)
+[ "$shim_entries" -lt 10 ] || {
+  echo "fan-out shim entered $shim_entries times before the guard bit" >&2; exit 1;
+}
+rm -rf "$shim_dir"
+
 # Non-push commands still pass through byte-for-byte.
 : > "$STUB_LOG"
 expect_allow 'plain non-push passthrough' --no-pager status -s

@@ -2,6 +2,80 @@
 set -euo pipefail
 
 GIT_REAL="${GIT_REAL_OVERRIDE:-/usr/libexec/git-real/git}"
+
+# Refuse a GIT_REAL that resolves to this wrapper itself: directly, through a
+# symlink, or through one of the wrapper-installed git paths. Every git call
+# would otherwise re-enter the wrapper without end (each alias and config
+# lookup forks another copy) and exhaust the container. The check runs in
+# executed and sourced mode alike, before any function can call $GIT_REAL.
+# An unset or empty override keeps the installed real binary, and falls back
+# to a bare filename resolved on PATH only when that binary is absent; PATH
+# must not name the wrapper.
+if [ -n "${GIT_REAL_OVERRIDE:-}" ]; then
+  GIT_REAL="${GIT_REAL_OVERRIDE}"
+elif [ ! -e /usr/libexec/git-real/git ] && command -v git >/dev/null 2>&1; then
+  GIT_REAL="$(command -v git)"
+fi
+__gw_self_real=$(readlink -f -- "${BASH_SOURCE[0]:-$0}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]:-$0}")
+__gw_git_real_resolved=$(readlink -f -- "$GIT_REAL" 2>/dev/null || printf '%s' "$GIT_REAL")
+for __gw_forbidden in "$__gw_self_real" /usr/bin/git /usr/libexec/git-core/git; do
+  __gw_forbidden_real=$(readlink -f -- "$__gw_forbidden" 2>/dev/null || printf '%s' "$__gw_forbidden")
+  if [ "$__gw_git_real_resolved" = "$__gw_forbidden_real" ]; then
+    echo "git wrapper: GIT_REAL ($GIT_REAL) resolves to the wrapper itself ($__gw_forbidden_real); refusing to run" >&2
+    exit 1
+  fi
+done
+unset __gw_self_real __gw_git_real_resolved __gw_forbidden __gw_forbidden_real
+
+# A wrapper re-entered from one of its own internal lookups is always a loop:
+# git-real's config, remote get-url, --list-cmds and friends never run hooks,
+# so the only way GW_INTERNAL can be set here is a shim or recursion evading
+# the checks above. Refuse immediately with a distinct code (86) and let the
+# parent fail closed on it.
+if [ -n "${GW_INTERNAL:-}" ]; then
+  echo "git wrapper: re-entered from an internal lookup (GW_INTERNAL); refusing to run" >&2
+  exit 86
+fi
+
+# Run one internal git lookup with GW_INTERNAL exported so a re-entered
+# wrapper exits 86 instead of recursing. Callers run this inside a command
+# substitution, so the exit here cannot stop the wrapper by itself: the
+# caller must capture $? and exit 1 itself when it is 86 (fail closed; the
+# refusal message has already been printed here). Any other status is
+# passed through for the caller to tolerate. Git's stderr is suppressed.
+# Usage: __gw_lookup <reentry-message> cmd args...
+__gw_lookup() {
+  local message="$1"
+  shift
+  local rc=0
+  GW_INTERNAL=1 "$GIT_REAL" "$@" 2>/dev/null || rc=$?
+  if [ "$rc" -eq 86 ]; then
+    echo "git wrapper: $message; refusing to run" >&2
+    exit 86
+  fi
+  return "$rc"
+}
+
+# Count wrapper entries so an unexpected nesting loop fails closed even if a
+# future change evades the checks above. Legitimate nesting through hooks and
+# aliases stays far below this cap. One to three digits are accepted, so an
+# overlong value cannot overflow or be misread, and `10#` keeps a leading
+# zero from being taken as octal.
+case "${GW_DEPTH:-0}" in
+  [0-9]|[0-9][0-9]|[0-9][0-9][0-9]) ;;
+  *)
+    echo "git wrapper: GW_DEPTH is not a number of at most three digits ('${GW_DEPTH-}'); refusing to run" >&2
+    exit 1
+    ;;
+esac
+: "${GW_DEPTH:=0}"
+GW_DEPTH=$((10#$GW_DEPTH + 1))
+export GW_DEPTH
+if [ "$GW_DEPTH" -gt 16 ]; then
+  echo "git wrapper: nested git wrapper depth exceeded (GW_DEPTH=$GW_DEPTH); refusing to run" >&2
+  exit 1
+fi
+
 GW_GLOBAL_OPTS=()
 GW_PUSH_ARGS=()
 GW_BUILTINS_LOADED=0
@@ -78,7 +152,11 @@ __gw_is_branch_exempt_destination() {
   case "$destination" in *$'\n'*|*$'\r'*) return 1 ;; esac
   case "$destination" in
     *://*|*@*:*|*/*) urls="$destination" ;;
-    *) urls=$("$GIT_REAL" ${GW_GLOBAL_OPTS[@]+"${GW_GLOBAL_OPTS[@]}"} remote get-url --push --all "$destination" 2>/dev/null || true) ;;
+    *)
+      __gw_rc=0
+      urls=$(__gw_lookup 'internal remote lookup re-entered the wrapper' ${GW_GLOBAL_OPTS[@]+"${GW_GLOBAL_OPTS[@]}"} remote get-url --push --all "$destination") || __gw_rc=$?
+      if [ "$__gw_rc" -eq 86 ]; then exit 1; fi
+      ;;
   esac
   [ -n "$urls" ] || return 1
   while IFS= read -r url; do
@@ -133,8 +211,9 @@ should_block_push() {
   # `git push <remote>` with no refspec pushes the current branch. Block
   # iff HEAD points at a protected ref.
   if [ "${#refspecs[@]}" -eq 0 ]; then
-    local head_ref
-    head_ref=$("$GIT_REAL" ${GW_GLOBAL_OPTS[@]+"${GW_GLOBAL_OPTS[@]}"} symbolic-ref HEAD 2>/dev/null || echo "")
+    local head_ref __gw_rc=0
+    head_ref=$(__gw_lookup 'internal HEAD lookup re-entered the wrapper' ${GW_GLOBAL_OPTS[@]+"${GW_GLOBAL_OPTS[@]}"} symbolic-ref HEAD) || __gw_rc=$?
+    if [ "$__gw_rc" -eq 86 ]; then exit 1; fi
     [ -z "$head_ref" ] && return 1
     __gw_is_protected_ref "$head_ref" && return 0
     return 1
@@ -305,8 +384,12 @@ __gw_is_git_builtin_or_command() {
   local name="$1"
   shift
   if [ "$GW_BUILTINS_LOADED" -eq 0 ]; then
-    GW_BUILTINS=$("$GIT_REAL" ${1+"$@"} --list-cmds=builtins 2>/dev/null || true)
-    GW_DEPRECATED=$("$GIT_REAL" ${1+"$@"} --list-cmds=deprecated 2>/dev/null || true)
+    __gw_rc=0
+    GW_BUILTINS=$(__gw_lookup 'internal builtin list lookup re-entered the wrapper' ${1+"$@"} --list-cmds=builtins) || __gw_rc=$?
+    if [ "$__gw_rc" -eq 86 ]; then exit 1; fi
+    __gw_rc=0
+    GW_DEPRECATED=$(__gw_lookup 'internal deprecated list lookup re-entered the wrapper' ${1+"$@"} --list-cmds=deprecated) || __gw_rc=$?
+    if [ "$__gw_rc" -eq 86 ]; then exit 1; fi
     if [ -n "$GW_DEPRECATED" ]; then
       GW_DEPRECATED="$GW_DEPRECATED
 pack-redundant
@@ -315,7 +398,9 @@ whatchanged"
       GW_DEPRECATED="pack-redundant
 whatchanged"
     fi
-    GW_EXEC_PATH=$("$GIT_REAL" ${1+"$@"} --exec-path 2>/dev/null || true)
+    __gw_rc=0
+    GW_EXEC_PATH=$(__gw_lookup 'internal exec-path lookup re-entered the wrapper' ${1+"$@"} --exec-path) || __gw_rc=$?
+    if [ "$__gw_rc" -eq 86 ]; then exit 1; fi
     GW_BUILTINS_LOADED=1
   fi
   local line
@@ -345,11 +430,15 @@ __gw_get_alias_values() {
   shift
   GW_ALIAS_VALUES=()
   local value
-  value=$("$GIT_REAL" ${1+"$@"} config --get "alias.$name" 2>/dev/null || true)
+  __gw_rc=0
+  value=$(__gw_lookup 'internal alias lookup re-entered the wrapper' ${1+"$@"} config --get "alias.$name") || __gw_rc=$?
+  if [ "$__gw_rc" -eq 86 ]; then exit 1; fi
   if [ -n "$value" ]; then
     GW_ALIAS_VALUES+=("$value")
   fi
-  value=$("$GIT_REAL" ${1+"$@"} config --get "alias.$name.command" 2>/dev/null || true)
+  __gw_rc=0
+  value=$(__gw_lookup 'internal alias lookup re-entered the wrapper' ${1+"$@"} config --get "alias.$name.command") || __gw_rc=$?
+  if [ "$__gw_rc" -eq 86 ]; then exit 1; fi
   if [ -n "$value" ]; then
     GW_ALIAS_VALUES+=("$value")
   fi

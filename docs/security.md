@@ -43,7 +43,17 @@ The initial defense-in-depth helpers are:
   of another alias resolves the chain first and refuses later quoting only
   when the chain reaches `push`. Unknown leading options with a later `push`
   or push alias fail closed, and `!` shell aliases still run through the
-  wrapper.
+  wrapper. At startup the wrapper resolves `GIT_REAL` with `readlink -f` and
+  refuses to run when it resolves to the wrapper itself — directly, through a
+  symlink, or through the wrapper-installed `/usr/bin/git` or
+  `/usr/libexec/git-core/git` paths — since every git call would then
+   re-enter the wrapper without end and exhaust the container. A nesting depth
+   counter (`GW_DEPTH`, incremented on every wrapper entry, accepting one to
+   three decimal digits, fail-closed above 16) backstops that check against
+   future regressions. The wrapper's internal lookups (remote URLs, HEAD,
+   builtin lists, exec path, aliases) run with a `GW_INTERNAL` marker set, and
+   a re-entered wrapper that sees it exits immediately, so a shim that evades
+   the `readlink -f` resolution still fails closed on the first lookup.
   Every `/usr/libexec/git-core` entry and `/usr/bin/git-*` symlink except `git`
   and `git-push` points at that real binary so local fetch, clone and
   `ls-remote` keep argv[0] dispatch. `/usr/bin/git` and `git-core/git` stay on
