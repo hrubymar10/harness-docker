@@ -4,6 +4,10 @@ Each deployment is a Compose project with an immutable generation name. A small
 current-generation pointer chooses the container used by new terminal and editor
 sessions. A launcher resolves that pointer once and pins the resulting container
 ID for the entire session; a later rebuild never retargets a running harness.
+A rebuild creates a new container, so paths inside the container that are not
+bind-mounted — including home-directory locations outside the mounted state
+directories and `/tmp` — are lost with the old generation; anything that must
+survive goes in a mounted path (see [State and mounts](setup.md#state-and-mounts)).
 
 `harness-docker-ctrl rebuild` builds and starts a replacement, waits for its
 health checks, then atomically switches the pointer. Existing sessions remain on

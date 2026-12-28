@@ -28,6 +28,14 @@ variable names (`A-Z`, digits, `_`) and the proxy variables `http_proxy`,
 `https_proxy`, `no_proxy`, `all_proxy` and `ftp_proxy` are read from it. Any
 other lower-case key is skipped silently.
 
+## State and mounts
+
+Only bind-mounted paths persist across a rebuild. A rebuild creates a new
+generation container, so any path inside the container that is not bind-mounted
+is lost, including home-directory locations outside the mounted state
+directories and `/tmp`. Anything that must survive goes in a mounted path. See
+[Generations and rebuilds](generations.md).
+
 ## Harness state and authentication
 
 The controller creates missing state directories. Defaults and overrides are:
@@ -41,6 +49,10 @@ The controller creates missing state directories. Defaults and overrides are:
 | OpenCode config | `~/.config/opencode` | `OPENCODE_CONFIG_DIR` or `XDG_CONFIG_HOME` |
 | OpenCode auth/data | `~/.local/share/opencode` | `XDG_DATA_HOME` |
 | Antigravity CLI | `~/.gemini` | none; the path is fixed (see [Antigravity CLI](agy.md)) |
+
+These directories are bind-mounted, so their contents survive a rebuild;
+home-directory paths that are not bind-mounted are lost (see
+[State and mounts](#state-and-mounts)).
 
 Authenticate only the harnesses you use on the host: run `claude`, `codex
 login`, pi or Vibe's `/login` flow, or provide the relevant provider API key.
@@ -412,7 +424,10 @@ them. They are single-file binds: an edit that rewrites the file in place
 reaches the host, but a tool that saves by renaming a new file over it fails
 inside the sandbox, and a host editor that saves that way leaves running
 containers on the old content until the next start or rebuild. Use the memory-limit
-setting where desired. Docker Desktop and Docker Engine reach host helpers via
+setting where desired. Only bind-mounted paths persist; anything inside the
+container that is not bind-mounted is lost on rebuild (see
+[State and mounts](#state-and-mounts)).
+Docker Desktop and Docker Engine reach host helpers via
 `host.docker.internal` and the configured host-gateway mapping.
 
 ## SSH agent forwarding
