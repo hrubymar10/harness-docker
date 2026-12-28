@@ -96,9 +96,10 @@ load_harness_spec() {
       HARNESS_STATE_DIR_SUFFIXES=('' opencode)
       ;;
     agy)
-      # The Antigravity CLI is pinned in the image and is not user-updatable:
-      # the session runs it by absolute path so a user-writable PATH directory
-      # (which precedes /usr/local/bin) cannot shadow it with an update.
+      # The Antigravity CLI is installed root-owned at a fixed image path and
+      # is not user-updatable: the session runs it by absolute path so a
+      # user-writable PATH directory (which precedes /usr/local/bin) cannot
+      # shadow it with an update.
       HARNESS_BINARY=/usr/local/bin/agy
       HARNESS_SESSION_ENV=AGY_SESSION_ID
       HARNESS_SESSION_WRAPPER=agy-session

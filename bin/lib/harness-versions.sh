@@ -6,11 +6,12 @@ _HARNESS_VERSION_MANIFEST=/opt/harness-docker/harness-versions
 # Latest upstream release of one harness, printed on stdout; empty when it
 # cannot be resolved (offline, registry error, missing tool). Used only as a
 # build cache key. Needs only curl on the host (npm is not used): the npm
-# registry and PyPI answer over HTTP, and the JSON is read with jq or, when
-# that is missing, python3. Every lookup is bounded to ten seconds so an
-# offline or captive-portal host falls back quickly. The Claude key is the
-# `latest` release because install.sh with no argument installs that release.
-# Package names must match the ones the Dockerfile installs.
+# registry, PyPI, the Claude Code release feed and the Antigravity CLI release
+# manifest answer over HTTP, and the JSON is read with jq or, when that is
+# missing, python3. Every lookup is bounded to ten seconds so an offline or
+# captive-portal host falls back quickly. The Claude key is the `latest`
+# release because install.sh with no argument installs that release. Package
+# names must match the ones the Dockerfile installs.
 _harness_json_field() {
   local field="$1"
   if command -v jq >/dev/null 2>&1; then jq -r ".$field // empty" 2>/dev/null
@@ -22,13 +23,21 @@ print(d)' "$field" 2>/dev/null; fi
 }
 
 resolve_latest_harness_version() {
-  local name="$1" out="" registry=https://registry.npmjs.org
+  local name="$1" out="" registry=https://registry.npmjs.org manifest_arch=""
   case "$name" in
     claude) out=$(curl -fsS --max-time 10 https://downloads.claude.ai/claude-code-releases/latest 2>/dev/null) ;;
     codex) out=$(curl -fsS --max-time 10 "$registry/@openai%2fcodex/latest" 2>/dev/null | _harness_json_field version) ;;
     pi) out=$(curl -fsS --max-time 10 "$registry/@earendil-works%2fpi-coding-agent/latest" 2>/dev/null | _harness_json_field version) ;;
     opencode) out=$(curl -fsS --max-time 10 "$registry/opencode-ai/latest" 2>/dev/null | _harness_json_field version) ;;
     vibe) out=$(curl -fsS --max-time 10 https://pypi.org/pypi/mistral-vibe/json 2>/dev/null | _harness_json_field info.version) ;;
+    agy)
+      case "$(uname -m)" in
+        x86_64) manifest_arch=linux_amd64 ;;
+        arm64|aarch64) manifest_arch=linux_arm64 ;;
+      esac
+      if [[ -n "$manifest_arch" ]]; then
+        out=$(curl -fsS --max-time 10 "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${manifest_arch}.json" 2>/dev/null | _harness_json_field version)
+      fi ;;
   esac
   out=$(printf '%s' "$out" | head -n 1)
   [[ "$out" =~ ^[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] || out=""
@@ -41,7 +50,7 @@ resolve_latest_harness_version() {
 # each fallback goes to stderr.
 harness_refresh_build_args() {
   local build_id="${1:-}" name arg latest
-  for name in claude:CC codex:CODEX pi:PI vibe:VIBE opencode:OPENCODE; do
+  for name in claude:CC codex:CODEX pi:PI vibe:VIBE opencode:OPENCODE agy:AGY; do
     arg="${name#*:}_REFRESH"
     latest=$(resolve_latest_harness_version "${name%%:*}")
     if [[ -z "$latest" ]]; then
@@ -92,15 +101,15 @@ read_harness_version_manifest() {
 print_harness_version_summary() {
   local new_manifest="$1" old_manifest="${2:-}" name new_version old_version latest note
   # A `.latest` entry means the build wanted a newer release and could not
-  # install it (Vibe), or the image ships a deliberate pin and a newer upstream
-  # release exists (the Antigravity CLI); the wording tells the two apart.
+  # install it (Vibe), or the Antigravity CLI install fell back to its pinned
+  # release while upstream has a newer one; the wording tells the two apart.
   for name in "${_HARNESS_VERSION_NAMES[@]}"; do
     new_version=$(_manifest_version "$new_manifest" "$name")
     old_version=$(_manifest_version "$old_manifest" "$name")
     latest=$(_manifest_version "$new_manifest" "$name.latest")
     note=""
     if [[ -n "$latest" ]]; then
-      if [[ "$name" == agy ]]; then note=" (pinned; latest v$latest available)"
+      if [[ "$name" == agy ]]; then note=" (fallback pin; latest v$latest available)"
       else note=" (latest v$latest is not compatible)"; fi
     fi
     if [[ -z "$new_version" || "$new_version" == unknown ]] \

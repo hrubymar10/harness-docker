@@ -67,11 +67,13 @@ the optional Go and Rust toolchains (see
 (see [Browser / E2E toolchain](#browser--e2e-toolchain)), the optional Slack CLI
 tool (see [Slack CLI tool](#slack-cli-tool)), and the six supported
 harnesses. Build arguments include `GO_VERSION`, `RUST_VERSION`, `CC_VERSION`, `CODEX_VERSION`, `PI_VERSION`, `VIBE_VERSION`,
-`OPENCODE_VERSION`, `SLACKCLI_VERSION`, and extra Wolfi, npm, Go, Cargo, and Python package lists. Pinning
+`OPENCODE_VERSION`, `AGY_VERSION`, `SLACKCLI_VERSION`, and extra Wolfi, npm, Go, Cargo, and Python package lists. Pinning
 a harness version makes builds reproducible; empty harness-version values select
 the upstream current release, except that Vibe selects the newest release
-installable on the image (see [Mistral Vibe](vibe.md)) and the Antigravity CLI
-is pinned in the Dockerfile stage itself (see
+installable on the image (see [Mistral Vibe](vibe.md)). The Antigravity CLI
+follows its release manifest: `AGY_VERSION` only asserts the resolved version
+and fails the build on a mismatch, so it cannot select an older release; the
+stage falls back to a pinned release only when the manifest cannot be read (see
 [Antigravity CLI](agy.md)).
 
 `EXTRA_PACKAGES` takes Wolfi package names, which differ from Alpine's for

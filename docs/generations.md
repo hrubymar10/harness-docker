@@ -10,11 +10,11 @@ health checks, then atomically switches the pointer. Existing sessions remain on
 the retired generation and new sessions enter the replacement. `start` and
 `build-image` reuse cached layers by default. Before each build the controller
 resolves every reinstallable harness's latest upstream release on the host
-(npm registry, PyPI, and the Claude Code release feed, all over HTTP) and passes
-it as that harness's
-`CC_REFRESH`, `CODEX_REFRESH`, `PI_REFRESH`, `VIBE_REFRESH`, or
-`OPENCODE_REFRESH` build arg; the Antigravity CLI is pinned in the image
-instead and takes no refresh key (see [Antigravity CLI](agy.md)). A harness
+(npm registry, PyPI, the Claude Code release feed, and the Antigravity CLI
+release manifest, all over HTTP) and passes it as that harness's
+`CC_REFRESH`, `CODEX_REFRESH`, `PI_REFRESH`, `VIBE_REFRESH`,
+`OPENCODE_REFRESH`, or `AGY_REFRESH` build arg (see [Antigravity CLI](agy.md)).
+A harness
 reinstalls only when its own key (or a
 `*_VERSION` pin) changes, so a rebuild with nothing new reuses every harness
 layer and a new release of one harness reinstalls just that one. Each harness installs in its own
@@ -45,8 +45,9 @@ versions, unchanged harnesses are marked as already up to date, and a missing
 legacy or pruned image falls back to listing only the replacement versions.
 When the build could not install a harness's newest upstream release, for
 example because no wheel exists for the image's platform, that line also names
-the incompatible latest version; a harness pinned in the image instead reports
-the newer release as available (see [Antigravity CLI](agy.md)).
+the incompatible latest version; the Antigravity CLI reports a newer upstream
+release when its install had to fall back to its pinned copy (see [Antigravity
+CLI](agy.md)).
 Version reporting is informational and never blocks a successful handoff.
 
 Each session has a host-side heartbeat under

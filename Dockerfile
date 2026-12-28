@@ -405,25 +405,61 @@ RUN curl -fsSL https://claude.ai/install.sh | bash \
        fi
 
 # The Antigravity CLI is a closed Google binary distributed as a tarball from
-# Google Cloud Storage, not a package registry; its release manifest carries the
-# sha512 of each architecture's tarball. The version is pinned here together
-# with those URLs and hashes, so updating it is one deliberate edit of this
-# block and the version check below fails closed when they disagree. The
-# official install script puts the binary in $HOME/.local/bin, where the CLI's
-# background self-update could later shadow an image-installed copy on PATH
-# (see docs/agy.md); this stage installs it root-owned under /usr/local/bin.
+# Google Cloud Storage, not a package registry; Google's auto-updater manifest
+# for each architecture carries the current version, tarball URL and sha512
+# digest. The stage fetches and validates that manifest at build time and fails
+# closed on a malformed URL, digest or version, or when AGY_VERSION disagrees
+# with the manifest. The digest and URL share one manifest, so verification
+# catches corruption but does not independently vouch for the release. When the
+# manifest cannot be fetched or parsed after a bounded retry, the stage falls
+# back to the pinned release below with a warning only when AGY_REFRESH allows
+# it (see scripts/agy-fallback-allowed.sh). The official install script puts the
+# binary in $HOME/.local/bin, where the CLI's background self-update could later
+# shadow an image-installed copy on PATH (see docs/agy.md); this stage installs
+# it root-owned under /usr/local/bin.
 # ── Antigravity CLI ──────────────────────────────────────────────
-# The download URLs embed Google's per-release build number, so the version is
-# not overridable as a build argument: bumping it means editing both URLs and
-# their checksums here.
 FROM base AS install-agy
+ARG AGY_VERSION=""
+ARG AGY_REFRESH=""
+COPY scripts/agy-fallback-allowed.sh /tmp/
 RUN set -eu; \
-    agy_version=1.6.3; \
+    pin_version=1.6.3; \
     case "$(uname -m)" in \
-      x86_64) tarball_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6436761342181376/linux-x64/cli_linux_x64.tar.gz"; sha512=f54007ef7aaafea36535459780c4450f86bf37c402503a87d880363645400eab63fda19fcf2deb55e451bbf901968ece1590e648a91e43be3ac072314ce1104f ;; \
-      aarch64) tarball_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6436761342181376/linux-arm/cli_linux_arm64.tar.gz"; sha512=2dfabab22d081f94d9b6abfddd2a06dc2afacbd64fc13889d128f644c1cdc1742db510351c38925a12d1f5da2c7c9bab5ce88f938df62517d8205e4e25b741a6 ;; \
+      x86_64) manifest_arch=linux_amd64; pin_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6436761342181376/linux-x64/cli_linux_x64.tar.gz"; pin_sha=f54007ef7aaafea36535459780c4450f86bf37c402503a87d880363645400eab63fda19fcf2deb55e451bbf901968ece1590e648a91e43be3ac072314ce1104f ;; \
+      aarch64) manifest_arch=linux_arm64; pin_url="https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6436761342181376/linux-arm/cli_linux_arm64.tar.gz"; pin_sha=2dfabab22d081f94d9b6abfddd2a06dc2afacbd64fc13889d128f644c1cdc1742db510351c38925a12d1f5da2c7c9bab5ce88f938df62517d8205e4e25b741a6 ;; \
       *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
     esac; \
+    manifest_url="https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/${manifest_arch}.json"; \
+    version=""; tarball_url=""; sha512=""; parsed=""; attempt=1; \
+    while [ "$attempt" -le 3 ]; do \
+      manifest=$(curl -fsS --max-time 10 "$manifest_url" 2>/dev/null || true); \
+      parsed=""; \
+      if [ -n "$manifest" ]; then \
+        parsed=$(printf '%s' "$manifest" | python3 -c 'import json, sys; d = json.load(sys.stdin); print("ok"); [print(d[k]) for k in ("version", "url", "sha512")]' 2>/dev/null || true); \
+      fi; \
+      if [ -n "$parsed" ]; then \
+        version=$(printf '%s\n' "$parsed" | sed -n '2p'); \
+        tarball_url=$(printf '%s\n' "$parsed" | sed -n '3p'); \
+        sha512=$(printf '%s\n' "$parsed" | sed -n '4p'); \
+        break; \
+      fi; \
+      attempt=$((attempt + 1)); \
+      if [ "$attempt" -le 3 ]; then sleep 2; fi; \
+    done; \
+    if [ -z "$parsed" ]; then \
+      if ! sh /tmp/agy-fallback-allowed.sh "$AGY_REFRESH" "$pin_version"; then \
+        echo "the Antigravity CLI manifest could not be fetched or parsed and AGY_REFRESH=${AGY_REFRESH} requires a release other than the pinned ${pin_version}; refusing to fall back." >&2; exit 1; \
+      fi; \
+      version="$pin_version"; tarball_url="$pin_url"; sha512="$pin_sha"; \
+      echo "Warning: could not fetch or parse the Antigravity CLI release manifest; falling back to pinned version ${version}." >&2; \
+    else \
+      printf '%s' "$version" | grep -Eq '^[0-9]+([.][0-9]+)+$' || { echo "invalid Antigravity CLI manifest version: ${version}" >&2; exit 1; }; \
+      case "$tarball_url" in *..*) echo "invalid Antigravity CLI manifest URL: ${tarball_url}" >&2; exit 1 ;; https://storage.googleapis.com/antigravity-public/antigravity-cli/*) ;; *) echo "invalid Antigravity CLI manifest URL: ${tarball_url}" >&2; exit 1 ;; esac; \
+      printf '%s' "$sha512" | grep -Eq '^[0-9a-f]{128}$' || { echo "invalid Antigravity CLI manifest sha512" >&2; exit 1; }; \
+    fi; \
+    if [ -n "$AGY_VERSION" ] && [ "$AGY_VERSION" != "$version" ]; then \
+      echo "the Antigravity CLI manifest version ${version} does not match AGY_VERSION=${AGY_VERSION}" >&2; exit 1; \
+    fi; \
     archive=/tmp/agy.tar.gz; \
     curl -fsSL -o "$archive" "$tarball_url"; \
     printf '%s  %s\n' "$sha512" "$archive" | sha512sum -c -; \
@@ -431,7 +467,7 @@ RUN set -eu; \
     tar -xzf "$archive" -C /tmp antigravity; \
     install -m 0755 /tmp/antigravity /out/usr/local/bin/agy; \
     rm -rf "$archive" /tmp/antigravity; \
-    /out/usr/local/bin/agy --version | grep -Fq "$agy_version" || { echo "the installed agy does not report version ${agy_version}" >&2; exit 1; }
+    /out/usr/local/bin/agy --version | grep -Fq "$version" || { echo "the installed agy does not report version ${version}" >&2; exit 1; }
 
 # ── Final image ──────────────────────────────────────────────────
 FROM base
@@ -475,9 +511,9 @@ COPY --from=install-claude --chown=${HOST_UID}:${HOST_UID} ${HOST_HOME}/.local/ 
 COPY --from=install-agy /out/ /
 ENV OPENCODE_DISABLE_AUTOUPDATE=1
 # The Antigravity CLI's background auto-updater would otherwise install a newer
-# release into a user-writable PATH directory; the image pins the CLI instead.
-# From 1.6.3 the CLI honours 1 and on as well, but exactly true disables it on
-# every version that knows the variable.
+# release into a user-writable PATH directory; the image installs the CLI
+# under /usr/local/bin instead. From 1.6.3 the CLI honours 1 and on as well,
+# but exactly true disables it on every version that knows the variable.
 ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 ENV UV_TOOL_DIR=/opt/uv-tools
 ENV UV_TOOL_BIN_DIR=/usr/local/bin
@@ -500,6 +536,8 @@ RUN apk upgrade --no-cache >/tmp/apk-upgrade.log 2>&1 || { cat /tmp/apk-upgrade.
 
 # vibe.latest is recorded only for unpinned builds: there, resolving an older
 # release shows the newer one is not installable on this image.
+# agy.latest normally never appears because the install tracks the manifest; it
+# records a newer upstream release when that stage fell back to its pin.
 RUN set -eu; \
     mkdir -p /opt/harness-docker; \
     manifest=/opt/harness-docker/harness-versions; \

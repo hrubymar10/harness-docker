@@ -60,6 +60,7 @@ cat > "$TMP/bin/curl" <<'EOF'
 case "$*" in
   *claude-code-releases/latest*) echo 4.5.6 ;;
   *pypi.org*) echo '{"info":{"version":"0.7.8"}}' ;;
+  *antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/*.json) echo '{"version":"1.6.4"}' ;;
   *registry.npmjs.org/@openai%2fcodex/latest*) echo '{"version":"1.2.3"}' ;;
   *registry.npmjs.org/@earendil-works%2fpi-coding-agent/latest*) echo '{"version":"2.0.0"}' ;;
   *registry.npmjs.org/opencode-ai/latest*) echo '{"version":"3.1.0"}' ;;
@@ -150,7 +151,7 @@ first_refresh=$(sed -n 's/.*HARNESS_REFRESH=\([0-9][0-9]*\).*/\1/p' "$TMP/rebuil
 # Per-harness cache keys carry each harness's latest version; the OS-upgrade
 # token is reused while it is under a day old, so a rebuild with nothing new
 # keeps every layer.
-for key in CC_REFRESH=4.5.6 CODEX_REFRESH=1.2.3 PI_REFRESH=2.0.0 VIBE_REFRESH=0.7.8 OPENCODE_REFRESH=3.1.0; do
+for key in CC_REFRESH=4.5.6 CODEX_REFRESH=1.2.3 PI_REFRESH=2.0.0 VIBE_REFRESH=0.7.8 OPENCODE_REFRESH=3.1.0 AGY_REFRESH=1.6.4; do
   grep -Fq -- "--build-arg $key" "$TMP/rebuild-one.build"
 done
 run_build_case rebuild-two rebuild
@@ -171,10 +172,10 @@ stale=$(sed -n 's/.*HARNESS_REFRESH=\([0-9][0-9]*\).*/\1/p' "$TMP/rebuild-stale.
 : > "$MOCK_LOG"
 env MOCK_OFFLINE=1 "${life_common[@]}" "$life_root/bin/harness-docker-ctrl" rebuild > "$TMP/rebuild-offline.out" 2> "$TMP/rebuild-offline.err"
 grep '^compose .* build ' "$MOCK_LOG" > "$TMP/rebuild-offline.build"
-for key in CC CODEX PI VIBE OPENCODE; do
+for key in CC CODEX PI VIBE OPENCODE AGY; do
   grep -Eq -- "--build-arg ${key}_REFRESH=unresolved-[0-9]+\\.[0-9]+" "$TMP/rebuild-offline.build"
 done
-[[ $(grep -c 'Could not resolve the latest' "$TMP/rebuild-offline.err") == 5 ]]
+[[ $(grep -c 'Could not resolve the latest' "$TMP/rebuild-offline.err") == 6 ]]
 
 run_build_case rebuild-no-cache rebuild --no-cache
 grep -Fq -- '--no-cache' "$TMP/rebuild-no-cache.build"

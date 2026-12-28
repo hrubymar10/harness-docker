@@ -1,13 +1,25 @@
 # Antigravity CLI (agy)
 
-The Antigravity CLI is Google's closed-source `agy` binary. The image installs
-the pinned release from the official tarball distribution: the version and the
-per-architecture sha512 digests from its release manifest live together in the
-`install-agy` Dockerfile stage, the download is verified against that digest,
-and an architecture without a pinned digest fails the build. Updating the pin
-is a deliberate edit of that stage; the version and the tarball URLs must move
-together. The build's version summary records `agy.latest` when upstream has a
-newer release than the pin, so a stale pin is visible on `rebuild`.
+The Antigravity CLI is Google's closed-source `agy` binary. The image follows
+the latest release from the official tarball distribution: the `install-agy`
+Dockerfile stage fetches Google's auto-updater manifest for the image
+architecture, validates its version, tarball URL and sha512 digest, downloads
+the tarball, verifies it against that digest, and fails the build on an invalid
+manifest or when `AGY_VERSION` disagrees with the manifest version. A download
+URL must point at the public Antigravity bucket, may not contain `..`, and a
+digest must be 128 lowercase hex characters. The digest comes from the same
+manifest as the download URL, so it catches a corrupt download but no longer
+independently vouches for the release the way a committed digest did. When the
+manifest cannot be fetched or parsed after a bounded retry, the stage falls
+back to a pinned release with a warning, but only when `AGY_REFRESH` is empty,
+starts with `unresolved-`, or equals the pin version, so a build keyed on a
+newer upstream release cannot succeed with the older pin; the build's version
+summary records `agy.latest` when upstream has a newer release than that pin.
+
+On the host, `harness-docker-ctrl` resolves the same manifest's version for the
+host architecture and passes it as the `AGY_REFRESH` build arg, like the other
+harnesses' refresh keys, so a rebuild reinstalls `agy` only when upstream
+publishes a new release.
 
 Run `agy-docker`; arguments are forwarded after `--dangerously-skip-permissions`,
 or after `AGY_LAUNCH_FLAGS` when that override is set. Integrations that accept
@@ -70,9 +82,10 @@ not fully accessible (readable: true, writable: false)`, installs nothing, and
 creates no `$HOME/.local/bin` copy. The install script would place the binary
 in `$HOME/.local/bin`, which the mirrored `PATH` puts first, so the image
 deliberately installs under `/usr/local/bin` instead and the session starts
-that pinned binary by absolute path (`HARNESS_BINARY`), so even a copy that
-some later CLI release placed in a user-writable directory cannot shadow it.
-A rebuild restores the pinned release in every case.
+that image-installed binary by absolute path (`HARNESS_BINARY`), so even a copy
+that some later CLI release placed in a user-writable directory cannot shadow
+it. A rebuild installs the image's release, normally the current upstream
+one, subject to the fallback described above.
 
 ## License
 

@@ -62,6 +62,7 @@ services:
         PI_VERSION: ${PI_VERSION:-}
         VIBE_VERSION: ${VIBE_VERSION:-}
         OPENCODE_VERSION: ${OPENCODE_VERSION:-}
+        AGY_VERSION: ${AGY_VERSION:-}
         VERSION: ${VERSION:-}
     volumes:
       - ${CLAUDE_CONFIG_DIR_HOST}:${CLAUDE_CONFIG_DIR_HOST}

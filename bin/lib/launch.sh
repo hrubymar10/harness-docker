@@ -809,10 +809,10 @@ _harness_main() {
   terminal_env=()
   command_env=()
   binary_env=()
-  # A harness pinned in the image (the Antigravity CLI) passes its absolute
-  # binary path so the session wrapper cannot resolve a user-writable PATH
-  # directory ahead of it; a wrapper on an image from before the pin ignores
-  # the variable and keeps resolving by name.
+  # A harness installed at a fixed absolute image path (the Antigravity CLI)
+  # passes its path so the session wrapper cannot resolve a user-writable PATH
+  # directory ahead of it; a wrapper on an image from before this ignores the
+  # variable and keeps resolving by name.
   if [[ "$HARNESS_BINARY" == /* ]]; then binary_env=(-e "HARNESS_BINARY=$HARNESS_BINARY"); fi
   exec_dir="$workdir"
   if [[ -n "$command_mode" ]]; then
