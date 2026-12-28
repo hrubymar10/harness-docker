@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-ALLOWED="ps logs inspect stats top compose start stop restart kill pause unpause exec images network volume port attach version info login logout pull build buildx run rmi rm"
+ALLOWED="ps logs inspect stats top compose start stop restart kill pause unpause exec images network volume port attach version info login logout pull build buildx run rmi rm update"
 
 cmd="${1:-}"
 

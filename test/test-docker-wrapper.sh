@@ -95,6 +95,13 @@ else
   fail "rm was not forwarded"
 fi
 
+"$WRAPPER" update --cpus 8 harness-session-1
+if tail -n 1 "$LOG" | grep -Fqx 'DOCKER_BUILDKIT=unset|update --cpus 8 harness-session-1 '; then
+  ok "update is forwarded"
+else
+  fail "update was not forwarded"
+fi
+
 if "$WRAPPER" system prune -af 2> "$TMP_ROOT/blocked.err"; then
   fail "system prune was forwarded"
 elif grep -Fq 'docker system is blocked' "$TMP_ROOT/blocked.err"; then

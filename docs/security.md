@@ -22,8 +22,13 @@ The initial defense-in-depth helpers are:
   session can remove containers it created; it can also remove any container
   on the host daemon, including another agent's stack or a sandbox's own
   containers. Removing a sandbox's own containers ends the sessions running
-  there, and the next start or rebuild recreates them. Bulk cleanup such as
-  `system prune` and `image prune` stays blocked; and
+  there, and the next start or rebuild recreates them. `update` is allowed, so
+  a session can change CPU and memory limits and the restart policy on any
+  container on the host daemon, including another agent's stack and a
+  sandbox's own harness container; the Compose `mem_limit` is therefore not a
+  firm cap against a session. The Engine API never restricted this endpoint
+  either; both are accepted under the accident-prevention threat model. Bulk
+  cleanup such as `system prune` and `image prune` stays blocked; and
 - the Git configuration and wrappers, which provide an explicit place for
   push-policy enforcement. The guarded Git command rejects tag publication and
   pushes to configured protected branches, except when every resolved push
