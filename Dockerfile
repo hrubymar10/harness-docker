@@ -557,6 +557,14 @@ ENV RUSTUP_HOME=/usr/local/rustup
 ARG E2E_BROWSER_TOOLCHAIN=""
 ENV E2E_BROWSER_TOOLCHAIN="${E2E_BROWSER_TOOLCHAIN}"
 RUN if [ "$E2E_BROWSER_TOOLCHAIN" = yes ]; then apk add --no-cache chromium font-noto-sans-variable font-wqy-microhei font-noto-emoji ffmpeg && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh packages chromium font-noto-sans-variable font-wqy-microhei font-noto-emoji ffmpeg; fi
+# The security audit toolchain installs vulnerability and secret scanners for
+# security audits; it is opt-in because the six packages add about 420 MiB.
+# govulncheck, osv-scanner and trivy download vulnerability data from public
+# endpoints at run time, and trivy keeps its database in its default cache
+# (~/.cache/trivy), which the image does not mount.
+ARG SECURITY_TOOLCHAIN=""
+ENV SECURITY_TOOLCHAIN="${SECURITY_TOOLCHAIN}"
+RUN if [ "$SECURITY_TOOLCHAIN" = yes ]; then apk add --no-cache govulncheck gitleaks trivy zizmor actionlint osv-scanner && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh packages govulncheck gitleaks trivy zizmor actionlint osv-scanner; fi
 COPY --from=install-opencode /opt/harness-prefix/opencode/ /usr/local/
 COPY --from=install-pi /opt/harness-prefix/pi/ /usr/local/
 COPY --from=install-codex /opt/harness-prefix/codex/ /usr/local/

@@ -78,13 +78,17 @@ commands that explain how to enable it. The optional browser/E2E toolchain is
 switched by `E2E_BROWSER_TOOLCHAIN` (`yes` or `no`; default `no`) and installs
 headless Chromium, fonts, the ffmpeg CLI, and a global `puppeteer-core`, with
 the Puppeteer/Playwright environment variables added to the container only
-while it is on. The optional Slack CLI is switched by `SLACKCLI_TOOL` (`yes`,
+while it is on. The optional security audit toolchain is switched by
+`SECURITY_TOOLCHAIN` (`yes` or `no`; default `no`) and installs `govulncheck`,
+`gitleaks`, `trivy`, `zizmor`, `actionlint`, and `osv-scanner` for vulnerability
+and secret scans. The optional Slack CLI is switched by `SLACKCLI_TOOL` (`yes`,
 `auto`, or `no`; default `auto`, which enables it when the host has `slackcli`
 in `PATH` or a real `~/.config/slackcli` state directory); when it is on, the
 image installs the pinned official release and `~/.config/slackcli` is mounted
 read-write from the host. See
 [Language toolchains](docs/setup.md#language-toolchains),
 [Browser / E2E toolchain](docs/setup.md#browser--e2e-toolchain),
+[Security audit toolchain](docs/setup.md#security-audit-toolchain),
 [Slack CLI tool](docs/setup.md#slack-cli-tool), and
 [mise](docs/setup.md#mise).
 
