@@ -510,6 +510,9 @@ grep -Fq 'ARG SHELLCHECK_VERSION=0.12.0' "$ROOT/Dockerfile"
 grep -Fq 'ARG MISE_VERSION=""' "$ROOT/Dockerfile"
 grep -Fq 'TOOLCHAIN_MISE_VERSION=2026.12.10' "$ROOT/bin/lib/toolchains.sh"
 grep -Fq 'strip --strip-unneeded /out/usr/local/bin/mise' "$ROOT/Dockerfile"
+# The mise stage smoke-checks the installed binary, so a broken or
+# wrong-architecture build fails at image build time.
+awk '/^FROM base AS install-mise/ {s=1} /^FROM base AS install-cargo-deny/ {s=0} s' "$ROOT/Dockerfile" | grep -Fq '/out/usr/local/bin/mise --version;'
 grep -Fq 'ARG CARGO_DENY_VERSION=0.22.3' "$ROOT/Dockerfile"
 for sha in \
   11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e \
