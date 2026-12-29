@@ -14,6 +14,62 @@ case "$HARNESS" in
         ;;
 esac
 
+# The cleanup trap below signals this shell's whole process group. A TTY
+# `docker exec` starts the wrapper as its own process-group leader, but on
+# some engines a non-TTY exec leaves it in the caller's shared group, where
+# `kill 0` would reach every non-TTY session at once. Re-exec through setsid
+# then, so this wrapper leads its own group before anything else is set up.
+# setsid does not fork when the caller leads no group, so the PID, the
+# pidfile and the signals of a launcher that stops the session stay the
+# same; a wrapper that already leads its group (the TTY layout, and engines
+# that make non-TTY execs leaders) runs on unchanged. The marker guards
+# against a second re-exec and is unset again, so no harness sees it.
+REGROUPED=${HARNESS_SESSION_REGROUPED:-}
+unset HARNESS_SESSION_REGROUPED
+PGRP=""
+if [ -r "/proc/$$/stat" ]; then
+    # The command name can contain spaces and parentheses, so keep the
+    # fields after its last ")" (state, ppid, pgrp, ...); they are numeric,
+    # so the group is the third of them.
+    STAT_LINE=$(cat "/proc/$$/stat" 2>/dev/null) || STAT_LINE=""
+    STAT_REST=${STAT_LINE##*) }
+    STAT_REST=${STAT_REST#* }
+    STAT_REST=${STAT_REST#* }
+    PGRP=${STAT_REST%% *}
+fi
+case "$PGRP" in
+    ''|*[!0-9]*)
+        # No /proc (a test on a macOS host): ask ps. The image always has
+        # /proc, so its busybox ps is never asked for the column.
+        PGRP=$(ps -o pgid= -p $$ 2>/dev/null | tr -d '[:space:]')
+        ;;
+esac
+case "$PGRP" in
+    ''|*[!0-9]*)
+        echo "harness-session: cannot determine the process group of $$" >&2
+        exit 70
+        ;;
+    "$$") ;;
+    *)
+        if [ -n "$REGROUPED" ]; then
+            echo "harness-session: still not a process-group leader after setsid" >&2
+            exit 70
+        fi
+        if command -v setsid >/dev/null 2>&1; then
+            export HARNESS_SESSION_REGROUPED=1
+            exec setsid "$0" "$@"
+        elif command -v python3 >/dev/null 2>&1; then
+            # macOS ships no setsid(1); os.setsid() cannot fail here, because
+            # a wrapper that led a group took the "$$" branch above.
+            export HARNESS_SESSION_REGROUPED=1
+            exec python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$0" "$@"
+        fi
+        # Without either, run on in the caller's group: one session still
+        # ends as before, but a stop may reach the other non-TTY sessions.
+        echo "harness-session: no setsid; sharing the caller's process group" >&2
+        ;;
+esac
+
 SESSION_VAR=$(printf '%s_SESSION_ID' "$HARNESS" | tr '[:lower:]' '[:upper:]')
 eval "SESSION_ID=\${$SESSION_VAR:-}"
 

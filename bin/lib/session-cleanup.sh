@@ -304,7 +304,9 @@ _do_session_cleanup() {
 # launcher that was told to stop. `docker exec` does not forward signals, and the
 # watchdog would only notice the dead launcher at its next heartbeat. Waits up to
 # <timeout> seconds after the HUP, then kills the wrapper's process group, which
-# is its own because `docker exec` starts it as a session leader. A session that
+# is the wrapper's own: it makes itself a process-group leader at startup, also
+# when a non-TTY `docker exec` starts it inside a shared one (see
+# harness-session.sh). A session that
 # has not written its pidfile yet is cancelled instead: the marker written first
 # makes the wrapper exit before it starts the harness (see harness-session.sh).
 # It runs as the session's user, so that the wrapper can remove the marker.

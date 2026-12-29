@@ -66,6 +66,13 @@ directory, so it matches the mirrored working directory the container uses. It a
 run, resume and continue). The rest of `PATH` is untouched, so a shim can find
 the image's own program, such as the guarded `git` wrapper, by searching on.
 
+The session's wrapper makes its own process group at startup: when the
+container's engine started it inside a shared one (a non-TTY `docker exec`
+does on some engines), it re-executes itself through `setsid` first, so the
+TERM and KILL of a stop reach only that session's processes. The PID, the
+pidfile and the launcher's signals are unchanged by the re-exec, and a
+wrapper that already leads its group runs on unchanged.
+
 A launcher that receives TERM, INT, or HUP ends its session before it exits.
 `docker exec` forwards no signal, so the launcher sends the session's wrapper in
 the container a HUP, waits up to 5 seconds for it to exit, kills the wrapper's
