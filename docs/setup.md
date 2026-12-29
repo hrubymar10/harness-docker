@@ -79,8 +79,9 @@ protobuf well-known type definitions, the optional `mise` tool (see
 [mise](#mise)), the optional
 Go and Rust toolchains (see
 [Language toolchains](#language-toolchains)), the optional browser/E2E toolchain
-(see [Browser / E2E toolchain](#browser--e2e-toolchain)), the optional Slack CLI
-tool (see [Slack CLI tool](#slack-cli-tool)), and the six supported
+(see [Browser / E2E toolchain](#browser--e2e-toolchain)), the optional security
+audit toolchain (see [Security audit toolchain](#security-audit-toolchain)), the
+optional Slack CLI tool (see [Slack CLI tool](#slack-cli-tool)), and the six supported
 harnesses. Build arguments include `GO_VERSION`, `RUST_VERSION`, `CC_VERSION`, `CODEX_VERSION`, `PI_VERSION`, `VIBE_VERSION`,
 `OPENCODE_VERSION`, `AGY_VERSION`, `SLACKCLI_VERSION`, `MISE_VERSION`, and extra Wolfi, npm, Go, Cargo, and Python package lists. Pinning
 a harness version makes builds reproducible; empty harness-version values select
@@ -350,6 +351,44 @@ When the toolchain is off the image carries stub commands for `chromium` and
 and exit 1. As with the language toolchains, a stub is skipped for a command
 `EXTRA_PACKAGES` already provides, so a Chromium installed that way is left
 alone when the switch is off.
+
+### Security audit toolchain
+
+The security audit toolchain installs vulnerability and secret scanners for
+security audits: `govulncheck`, `gitleaks`, `trivy`, `zizmor`, `actionlint`,
+and `osv-scanner`. It is switched in `config/.env`:
+
+| Key | Values | Default |
+| --- | --- | --- |
+| `SECURITY_TOOLCHAIN` | `yes`, `no` | `no` |
+
+Any other value stops the controller with an error. There is no `auto`: unlike
+Go and Rust there is no host tool to mirror, and `auto` would silently add
+about 420 MiB to every image. With `yes` the image carries these Wolfi packages
+(versions are whatever the rebuilt Wolfi repos hold; together they add about
+420 MiB):
+
+- `govulncheck` — Go module vulnerabilities reachable from the code;
+- `gitleaks` — secrets in files and git history;
+- `trivy` — vulnerabilities, misconfigurations and secrets in a filesystem,
+  image or repository;
+- `zizmor` — GitHub Actions workflow security;
+- `actionlint` — GitHub Actions workflow lint; and
+- `osv-scanner` — vulnerabilities in lockfiles and manifests from the OSV
+  database.
+
+When the toolchain is off the image installs nothing and adds no stub: these
+are optional extras like the Slack CLI and mise, and a stub would make
+`command -v gitleaks` succeed, so a project's git hook or Makefile that runs a
+scanner only when present would fail.
+
+`govulncheck` analyses source through the Go toolchain, so source scans need
+`GO_TOOLCHAIN` on; with Go off only `govulncheck -mode=binary` works. `trivy`
+keeps its vulnerability database in `~/.cache/trivy` inside the container,
+which is not persisted across rebuilds unless you mount it, for example from
+`config/docker-compose.local.yml`. With the toolchain on, `govulncheck`,
+`osv-scanner` and `trivy` fetch vulnerability data from public endpoints at
+run time (see [Security](security.md#known-limitations)).
 
 ### Slack CLI tool
 

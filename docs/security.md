@@ -260,6 +260,12 @@ user's temporary files to sandbox processes.
   downloads the tools a project pins from their upstream release sources at
   run time. It verifies the checksums its backends know, but those downloads
   are not reviewed image inputs.
+- With the security audit toolchain on, `govulncheck` (vuln.go.dev),
+  `osv-scanner` (api.osv.dev) and `trivy` (its database from a public OCI
+  registry, by default mirror.gcr.io and ghcr.io) fetch vulnerability data from
+  public endpoints at run time, so a scan sends the queried package names and
+  versions to those services (`govulncheck` and `osv-scanner` query per module
+  or package; `trivy` downloads the whole database and matches locally).
 - With the browser toolchain on, Chromium in the sandbox must run with
   `--no-sandbox`: Docker's default seccomp profile blocks the unprivileged
   namespace calls Chromium's internal sandbox needs, and its SUID helper cannot
