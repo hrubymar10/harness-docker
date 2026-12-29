@@ -295,6 +295,7 @@ RUN set -eu; \
       tar -xzf "$archive" -C /tmp; \
       install -m 0755 /tmp/mise/bin/mise /out/usr/local/bin/mise; \
       strip --strip-unneeded /out/usr/local/bin/mise; \
+      /out/usr/local/bin/mise --version; \
       rm -rf "$archive" /tmp/mise; \
     fi
 
