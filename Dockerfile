@@ -614,6 +614,11 @@ COPY --from=install-vibe /opt/uv-tools/ /opt/uv-tools/
 COPY --from=install-vibe /opt/harness-prefix/vibe/bin/ /usr/local/bin/
 COPY --from=install-claude --chown=${HOST_UID}:${HOST_UID} ${HOST_HOME}/.local/ ${HOST_HOME}/.local/
 COPY --from=install-agy /out/ /
+# Testcontainers' Ryuk cleanup container needs the Docker socket bind-mounted,
+# which the filter proxy strips from container-create requests by design, so
+# Ryuk would start without its socket and fail. Disabling Ryuk leaves a crashed
+# test run's containers behind; docs/security.md documents the cleanup.
+ENV TESTCONTAINERS_RYUK_DISABLED=true
 ENV OPENCODE_DISABLE_AUTOUPDATE=1
 # The Antigravity CLI's background auto-updater would otherwise install a newer
 # release into a user-writable PATH directory; the image installs the CLI

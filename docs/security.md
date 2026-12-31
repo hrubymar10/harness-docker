@@ -344,6 +344,15 @@ user's temporary files to sandbox processes.
   so that marketplace's new releases run without review in the image build.
 - OpenCode configuration and data directories are both mounted read-write and
   can contain provider authentication as well as session data.
+- Testcontainers' Ryuk cleanup container needs the Docker socket bind-mounted,
+  which the filter proxy strips from container-create requests by design, so
+  Ryuk would start without its socket and fail to clean up. The image sets
+  `TESTCONTAINERS_RYUK_DISABLED=true` instead. Tests must stop the containers
+  they start themselves, and a crashed test run can leave them behind. Those
+  containers carry the `org.testcontainers=true` label; remove them with
+  `docker ps -aq --filter label=org.testcontainers=true | xargs -r docker rm -f`,
+  and any leftover networks with
+  `docker network ls --filter label=org.testcontainers=true -q | xargs -r docker network rm`.
 - The notification server's bundled sound playback is macOS-specific unless its
   player is replaced.
 
