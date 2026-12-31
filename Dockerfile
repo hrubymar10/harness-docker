@@ -103,10 +103,12 @@ RUN apk add --no-cache \
     && join --version | grep -q 'GNU coreutils' \
     && mount --version | grep -q 'util-linux'
 
-# pypdf has no Wolfi package, so it installs from its pinned PyPI wheel. The
-# version ARG and the SHA-256 beside the download move together in one commit;
-# the filename keeps the version so a bumped pin fails until both move. The
-# wheel has no runtime dependencies on Python 3.14, so pip resolves none.
+# pypdf has no Wolfi package, so it installs from its pinned PyPI wheel. A
+# version bump changes three values together in one commit: PYPDF_VERSION, the
+# SHA-256 beside the download, and the hashed files.pythonhosted.org/...
+# directory in the URL. The filename keeps the version so a bumped pin fails
+# until all three move. The wheel has no runtime dependencies on Python 3.14,
+# so pip resolves none.
 ARG PYPDF_VERSION=7.4.2
 RUN set -eu; \
     wheel="/tmp/pypdf-${PYPDF_VERSION}-py3-none-any.whl"; \
