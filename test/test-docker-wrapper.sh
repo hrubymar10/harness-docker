@@ -102,6 +102,68 @@ else
   fail "update was not forwarded"
 fi
 
+echo
+echo "═══ docker image subcommands ═══"
+
+"$WRAPPER" image ls --filter dangling=true --all
+if tail -n 1 "$LOG" | grep -Fqx 'DOCKER_BUILDKIT=unset|image ls --filter dangling=true --all '; then
+  ok "image ls is forwarded"
+else
+  fail "image ls was not forwarded"
+fi
+
+"$WRAPPER" image list
+if tail -n 1 "$LOG" | grep -Fqx 'DOCKER_BUILDKIT=unset|image list '; then
+  ok "image list is forwarded"
+else
+  fail "image list was not forwarded"
+fi
+
+"$WRAPPER" image inspect project:test
+if tail -n 1 "$LOG" | grep -Fqx 'DOCKER_BUILDKIT=unset|image inspect project:test '; then
+  ok "image inspect is forwarded"
+else
+  fail "image inspect was not forwarded"
+fi
+
+"$WRAPPER" image history project:test
+if tail -n 1 "$LOG" | grep -Fqx 'DOCKER_BUILDKIT=unset|image history project:test '; then
+  ok "image history is forwarded"
+else
+  fail "image history was not forwarded"
+fi
+
+blocked_image_cases=(
+  'image rm project:test'
+  'image prune -af'
+  'image build -t project:test .'
+  'image push project:test'
+  'image tag project:test project:alias'
+  'image save project:test -o /tmp/x.tar'
+  'image load -i /tmp/x.tar'
+  'image import /tmp/x.tar project:imported'
+)
+for command_line in "${blocked_image_cases[@]}"; do
+  read -r -a args <<< "$command_line"
+  if "$WRAPPER" "${args[@]}" 2> "$TMP_ROOT/image-blocked.err"; then
+    fail "$command_line was forwarded"
+  elif grep -Fq 'docker image is blocked' "$TMP_ROOT/image-blocked.err" \
+    && grep -Fq "'docker image' only for: ls list inspect history" "$TMP_ROOT/image-blocked.err"; then
+    ok "blocked image subcommand stays blocked: $command_line"
+  else
+    fail "blocked image subcommand printed no reason: $command_line"
+  fi
+done
+
+# The bare group and an unknown subcommand stay blocked too.
+if "$WRAPPER" image 2> "$TMP_ROOT/image-blocked.err"; then
+  fail "bare docker image was forwarded"
+elif grep -Fq 'docker image is blocked' "$TMP_ROOT/image-blocked.err"; then
+  ok "bare image group stays blocked"
+else
+  fail "bare image group printed no reason"
+fi
+
 if "$WRAPPER" system prune -af 2> "$TMP_ROOT/blocked.err"; then
   fail "system prune was forwarded"
 elif grep -Fq 'docker system is blocked' "$TMP_ROOT/blocked.err"; then

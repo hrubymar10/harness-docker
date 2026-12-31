@@ -24,7 +24,13 @@ The initial defense-in-depth helpers are:
   authoritative;
 - the in-container Docker wrapper, which narrows normal CLI use and blocks
   high-risk convenience commands while retaining common Compose, build, and
-  debugging workflows. `rmi` is allowed so a session can remove images it
+  debugging workflows. The `image` group passes only its read-only
+  subcommands (`image ls`/`list`, `image inspect`, `image history`), so a
+  session can list and examine images, and every mutating one stays blocked:
+  `image rm`, `prune`, `build`, `push`, `load`, `import`, `save`, and `tag`.
+  Their top-level equivalents `rmi`, `build`, and `push` remain allowed as
+  before, so nothing is widened by refusing them under the group.
+  `rmi` is allowed so a session can remove images it
   built; it can also remove any other image on the host daemon, including a
   sandbox's own, which the next rebuild restores. `rm` is allowed so a
   session can remove containers it created; it can also remove any container

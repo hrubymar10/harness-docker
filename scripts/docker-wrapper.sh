@@ -2,11 +2,26 @@
 set -euo pipefail
 
 ALLOWED="ps logs inspect stats top compose start stop restart kill pause unpause exec images network volume port attach version info login logout pull build buildx run rmi rm update"
+# The image group is refused as a whole, except for the read-only subcommands
+# a session needs to list and examine images. Everything else under it,
+# including rm, prune, build, push, load, import, save and tag, stays blocked;
+# their top-level equivalents (rmi, build, push) are governed by ALLOWED, so
+# no capability is widened by also refusing them here.
+IMAGE_ALLOWED="ls list inspect history"
 
 cmd="${1:-}"
 
 if [[ "$cmd" == "--version" || "$cmd" == "--help" ]]; then
   exec /usr/libexec/docker-real/docker "$@"
+fi
+
+if [[ "$cmd" == "image" ]]; then
+  sub="${2:-}"
+  for allowed in $IMAGE_ALLOWED; do
+    if [[ "$sub" == "$allowed" ]]; then
+      exec /usr/libexec/docker-real/docker "$@"
+    fi
+  done
 fi
 
 warn_sandbox_image_tag() {
@@ -49,5 +64,5 @@ for allowed in $ALLOWED; do
   fi
 done
 
-echo "docker $cmd is blocked inside this container (allowed: $ALLOWED)" >&2
+echo "docker $cmd is blocked inside this container (allowed: $ALLOWED; 'docker image' only for: $IMAGE_ALLOWED)" >&2
 exit 1
