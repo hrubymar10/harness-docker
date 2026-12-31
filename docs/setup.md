@@ -487,6 +487,10 @@ commit and rebuilding.
   with a warning and also runs the next tool of that name
   (`MISE_SHIMS_UNTRUSTED_CONFIG=skip`), so commands an agent starts there
   without a terminal keep working.
+- The npm-installed harness entries (`codex`, `pi`) are the one exception to
+  the shims winning inside a project: the session starts them through the
+  image's own `node`, so a project's `node` pin runs the project's tools but
+  never the harness itself, whose code the image vouches for.
 - mise refuses a project's configuration that sets environment variables,
   hooks or settings until it is trusted, because those can run code; plain
   tool versions and tasks load without trust. The image

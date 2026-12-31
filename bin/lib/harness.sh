@@ -56,6 +56,12 @@ load_harness_spec() {
       ;;
     codex)
       HARNESS_BINARY=codex
+      # The npm entry is a script whose shebang resolves its interpreter
+      # through PATH. With the mise shims on PATH, a trusted project that pins
+      # that interpreter would run the harness on the project's interpreter,
+      # so the session starts the entry through the image's own one. The
+      # interpreter is unset for a command run, which keeps the session PATH.
+      HARNESS_INTERPRETER=/usr/bin/node
       HARNESS_SESSION_ENV=CODEX_SESSION_ID
       HARNESS_SESSION_WRAPPER=codex-session
       # The shared CODEX_HOME holds the host's app-server daemon binary and
@@ -70,6 +76,9 @@ load_harness_spec() {
       ;;
     pi)
       HARNESS_BINARY=pi
+      # Like codex, the npm entry resolves its interpreter through the shebang;
+      # see the codex entry above.
+      HARNESS_INTERPRETER=/usr/bin/node
       HARNESS_SESSION_ENV=PI_SESSION_ID
       HARNESS_SESSION_WRAPPER=pi-session
       HARNESS_LAUNCH_FLAGS=()

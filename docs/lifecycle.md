@@ -11,7 +11,15 @@ harness, and session PID bookkeeping is removed on normal exit or signals.
 The session wrapper sets umask 022, so files a session creates are not group-
 or world-writable; `docker exec` itself would start the session with 000.
 `harness-docker-ctrl shell` does not go through the wrapper and keeps Docker's
-000.
+000. The wrapper also starts a harness whose entry runs under a fixed
+interpreter (the npm-installed `codex` and `pi`) through the image's own
+interpreter, so the one the entry's `env` shebang would resolve first on the
+session PATH — a project's `node` pinned through mise — runs the project's
+tools but never the harness itself. The interpreter applies only when the
+resolved entry is a node script (its shebang names `node`): a shell wrapper,
+a binary or a mise shim where the harness name resolves runs directly, since
+node would refuse it. A command run is not affected and keeps
+the session PATH.
 
 Each launcher prepends a built-in permission flag (see the harness guides).
 Set `<HARNESS>_LAUNCH_FLAGS`, for example `CLAUDE_LAUNCH_FLAGS`, in the host

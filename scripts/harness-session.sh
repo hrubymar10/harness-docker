@@ -14,6 +14,23 @@ case "$HARNESS" in
         ;;
 esac
 
+# The entrypoint's rustup seed-failure fallback (RUSTUP_HOME=/usr/local/rustup)
+# reaches only the entrypoint process. Sessions start through docker exec with
+# the container's configured environment, where the compose value still names
+# the home the seed could not write, so cargo and rustc would fail. A failed
+# seed leaves the fallback home named in the marker below, and every session
+# re-applies it. HARNESS_DOCKER_RUSTUP_FALLBACK_FILE names the marker for
+# tests; the image path is fixed otherwise.
+_rustup_fallback=${HARNESS_DOCKER_RUSTUP_FALLBACK_FILE:-/run/harness-docker/rustup-fallback-home}
+if [ -r "$_rustup_fallback" ]; then
+    _rustup_fallback_home=$(cat "$_rustup_fallback" 2>/dev/null) || _rustup_fallback_home=""
+    if [ -n "$_rustup_fallback_home" ]; then
+        RUSTUP_HOME=$_rustup_fallback_home
+        export RUSTUP_HOME
+    fi
+fi
+unset _rustup_fallback _rustup_fallback_home
+
 # The cleanup trap below signals this shell's whole process group. A TTY
 # `docker exec` starts the wrapper as its own process-group leader, but on
 # some engines a non-TTY exec leaves it in the caller's shared group, where
@@ -227,6 +244,38 @@ case "${HARNESS_BINARY:-}" in
     /*) if [ -x "$HARNESS_BINARY" ]; then HARNESS_BIN=$HARNESS_BINARY; fi ;;
 esac
 unset HARNESS_BINARY
+# A harness whose entry is a script for a fixed interpreter (the npm-installed
+# codex and pi entries run under node) is started through the interpreter named
+# here, so the image's interpreter runs it and not the one the shebang's `env`
+# resolves first on the session PATH: with the mise shims on PATH, a trusted
+# project that pins the interpreter through mise would otherwise run the
+# harness on the project's interpreter. The session PATH itself is unchanged,
+# so the harness's own commands still see the project's tools, and a command
+# run started instead of the harness never sees the variable. A wrapper on an
+# image from before this never sees it; a named interpreter that is missing or
+# not executable starts the harness as before. The interpreter also applies
+# only when the resolved entry is a node script (its shebang names node): a
+# shell wrapper, an ELF binary or a mise shim there must run directly, since
+# node would refuse it with a SyntaxError.
+HARNESS_INTERPRETER_BIN=""
+case "${HARNESS_INTERPRETER:-}" in
+    /*) if [ -x "$HARNESS_INTERPRETER" ]; then HARNESS_INTERPRETER_BIN=$HARNESS_INTERPRETER; fi ;;
+esac
+unset HARNESS_INTERPRETER
+# The interpreter applies only to a node script: a shell wrapper, an ELF
+# binary or a mise shim that a project or the host put where the harness name
+# resolves must run directly, and node would refuse them with a SyntaxError.
+# The shebang decides; a file without one (a binary) runs directly too.
+if [ -n "$HARNESS_INTERPRETER_BIN" ]; then
+    if head -c 2 "$HARNESS_BIN" 2>/dev/null | grep -q '#!'; then
+        case "$(head -n 1 "$HARNESS_BIN" 2>/dev/null)" in
+            *node*) ;;
+            *) HARNESS_INTERPRETER_BIN="" ;;
+        esac
+    else
+        HARNESS_INTERPRETER_BIN=""
+    fi
+fi
 SH_BIN=$(command -v sh 2>/dev/null) || SH_BIN="sh"
 # A command run replaces the harness: the launcher names the command in
 # HARNESS_DOCKER_RUN_COMMAND and nothing else starts. It is taken out of the
@@ -236,6 +285,8 @@ if [ "${HARNESS_DOCKER_RUN_COMMAND+x}" = x ]; then
     RUN_COMMAND=$HARNESS_DOCKER_RUN_COMMAND
     unset HARNESS_DOCKER_RUN_COMMAND
     PATH=$CHILD_PATH "$SH_BIN" -c "$RUN_COMMAND" <&3 &
+elif [ -n "$HARNESS_INTERPRETER_BIN" ]; then
+    PATH=$CHILD_PATH "$HARNESS_INTERPRETER_BIN" "$HARNESS_BIN" "$@" <&3 &
 else
     PATH=$CHILD_PATH "$HARNESS_BIN" "$@" <&3 &
 fi

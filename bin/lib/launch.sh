@@ -814,6 +814,12 @@ _harness_main() {
   # directory ahead of it; a wrapper on an image from before this ignores the
   # variable and keeps resolving by name.
   if [[ "$HARNESS_BINARY" == /* ]]; then binary_env=(-e "HARNESS_BINARY=$HARNESS_BINARY"); fi
+  # A harness whose entry runs under a fixed interpreter (the npm-installed
+  # codex and pi) passes it so the session wrapper starts the entry through the
+  # image's interpreter instead of the one the shebang's `env` finds first on
+  # the session PATH, where a mise shim for a project-pinned interpreter would
+  # win. A wrapper on an image from before this ignores the variable.
+  if [[ "${HARNESS_INTERPRETER:-}" == /* ]]; then binary_env+=(-e "HARNESS_INTERPRETER=$HARNESS_INTERPRETER"); fi
   exec_dir="$workdir"
   if [[ -n "$command_mode" ]]; then
     # No terminal and no input: the command reads /dev/null. The wrapper takes

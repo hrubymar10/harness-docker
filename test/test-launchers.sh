@@ -83,6 +83,13 @@ for harness in claude codex pi vibe opencode agy; do
     [[ "${#HARNESS_STATE_DIR_ENVS[@]}" == 0 ]]
     grep -q -- '-e HARNESS_BINARY=/usr/local/bin/agy' "$LOG"
   fi
+  # The npm-installed codex and pi entries run under the image's node; the
+  # other harnesses are native or Python programs and pass no interpreter.
+  if [[ "$harness" == codex || "$harness" == pi ]]; then
+    grep -q -- '-e HARNESS_INTERPRETER=/usr/bin/node' "$LOG"
+  elif grep -q -- '-e HARNESS_INTERPRETER=' "$LOG"; then
+    fail "$LINENO" "$harness passed a harness interpreter"
+  fi
   [[ "$(HARNESS_DOCKER_ROOT="$ROOT" bash -c 'source "$HARNESS_DOCKER_ROOT/bin/lib/harness.sh"; harness_from_launcher "$0"' "$ROOT/bin/$harness-docker")" == "$harness" ]]
   grep -q '^harness-mock$' "$TMP/out"
   grep -Eq "exec -i .*${HARNESS_SESSION_ENV}=.* -e HARNESS_DOCKER_SESSION_PID_DIR=/tmp -u tester -w .*/work/project cid-pinned ${HARNESS_SESSION_WRAPPER}" "$LOG"
@@ -450,6 +457,41 @@ out=$(env -i PATH="$TMP/session-shadow:/usr/bin:/bin:$TMP/session-bin" "$TMP/ses
 # harness session would.
 out=$(env -i PATH="$TMP/session-shadow:/usr/bin:/bin:$TMP/session-bin" HARNESS_BINARY="$TMP/session-bin/agy-pinned" HARNESS_DOCKER_RUN_COMMAND='printf %s "${HARNESS_BINARY-unset}"' "$TMP/session-bin/agy-session" </dev/null)
 [[ "$out" == unset ]]
+# A harness whose entry runs under a fixed interpreter (the npm-installed codex
+# and pi) is started through the interpreter the launcher names, so the image's
+# interpreter runs the entry and not the one the shebang's `env` resolves first
+# on the session PATH, where a mise shim for a project-pinned node would win.
+ln -sf "$ROOT/scripts/harness-session.sh" "$TMP/session-bin/pi-session"
+printf '#!/usr/bin/env node\nprintf "node:%%s|path:%%s\\n" "$*" "$PATH"\n' > "$TMP/session-bin/pi"; chmod +x "$TMP/session-bin/pi"
+printf '#!/bin/sh\nprintf "node:%%s|path:%%s\\n" "$*" "$PATH"\n' > "$TMP/session-bin/fake-node"; chmod +x "$TMP/session-bin/fake-node"
+out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_INTERPRETER="$TMP/session-bin/fake-node" HARNESS_DOCKER_PATH_PREPEND="$project/shims" "$TMP/session-bin/pi-session" --version </dev/null)
+[[ "$out" == "node:$TMP/session-bin/pi --version|path:$project/shims:"* ]]
+# A symlink to a node script is followed: the target's shebang decides.
+mv "$TMP/session-bin/pi" "$TMP/session-bin/pi-node"
+ln -s "$TMP/session-bin/pi-node" "$TMP/session-bin/pi"
+out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_INTERPRETER="$TMP/session-bin/fake-node" "$TMP/session-bin/pi-session" --version </dev/null)
+[[ "$out" == "node:$TMP/session-bin/pi --version|path:"* ]]
+# A shell wrapper or a binary where the harness name resolves must run
+# directly: node would refuse either with a SyntaxError.
+printf '#!/bin/bash\necho RAN_DIRECT\n' > "$TMP/session-bin/pi"; chmod +x "$TMP/session-bin/pi"
+out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_INTERPRETER="$TMP/session-bin/fake-node" "$TMP/session-bin/pi-session" --version </dev/null)
+[[ "$out" == RAN_DIRECT ]]
+printf '\x7fELF-not-really\n' > "$TMP/session-bin/pi"; chmod +x "$TMP/session-bin/pi"
+# A file the kernel cannot exec fails the direct start (126/127) and must not
+# have gone through node.
+out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_INTERPRETER="$TMP/session-bin/fake-node" "$TMP/session-bin/pi-session" --version </dev/null 2>/dev/null) || true
+[[ "$out" != node:* ]]
+rm -f "$TMP/session-bin/pi" "$TMP/session-bin/pi-node"
+# Without a resolvable interpreter, and without the variable, the entry starts
+# directly as before.
+printf '#!/bin/sh\necho RAN_DIRECT\n' > "$TMP/session-bin/pi"; chmod +x "$TMP/session-bin/pi"
+out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_INTERPRETER="$TMP/session-bin/missing-node" "$TMP/session-bin/pi-session" </dev/null)
+[[ "$out" == RAN_DIRECT ]]
+out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" "$TMP/session-bin/pi-session" </dev/null)
+[[ "$out" == RAN_DIRECT ]]
+# A command run never starts through the interpreter: it replaces the harness.
+out=$(env -i PATH="/usr/bin:/bin:$TMP/session-bin" HARNESS_INTERPRETER="$TMP/session-bin/fake-node" HARNESS_DOCKER_RUN_COMMAND='echo RAN_COMMAND' "$TMP/session-bin/pi-session" </dev/null)
+[[ "$out" == RAN_COMMAND ]]
 # A login shell may rebuild PATH (as /etc/profile can) and the profile script restores the prefix once.
 printf 'PATH=/usr/sbin:/usr/bin:/sbin:/bin\nexport PATH\n' > "$TMP/etc-profile"
 for login in 'sh -l' 'bash -l'; do
@@ -479,5 +521,14 @@ grep -q 'cid-pinned codex-session' "$LOG"
 : > "$LOG"
 (cd "$TMP/work/project"; HARNESS_DOCKER_RUN_COMMAND='true' "$ROOT/bin/agy-docker" >/dev/null)
 grep -Fq -- '-e HARNESS_DOCKER_RUN_COMMAND ' "$LOG"
+# agy is the harness whose session passes HARNESS_BINARY, so a leak into a
+# command run would show here; the check can fail.
 if grep -Fq -- '-e HARNESS_BINARY=' "$LOG"; then fail "$LINENO" 'a command run received HARNESS_BINARY'; fi
+# codex is the harness whose session passes HARNESS_INTERPRETER, so the same
+# leak check is not a false pass the way it would be under agy, whose session
+# passes no interpreter.
+: > "$LOG"
+(cd "$TMP/work/project"; HARNESS_DOCKER_RUN_COMMAND='true' "$ROOT/bin/codex-docker" >/dev/null)
+grep -Fq -- '-e HARNESS_DOCKER_RUN_COMMAND ' "$LOG"
+if grep -Fq -- '-e HARNESS_INTERPRETER=' "$LOG"; then fail "$LINENO" 'a command run received HARNESS_INTERPRETER'; fi
 echo 'shared launchers: ok'
