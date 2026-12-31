@@ -15,7 +15,10 @@ FROM cgr.dev/chainguard/wolfi-base@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7
 # zoneinfo lookups work. Restore the Alpine-era tools that Wolfi's busybox and
 # base lack (patch, wget, nc, ip, ifconfig/route, nslookup, ldd/getent/getconf,
 # pinentry, fontconfig), and add common CLI tools that were in neither base
-# (zstd, htop, vim, nano, strace, rsync, sqlite, gettext-envsubst). Wolfi names
+# (zstd, htop, vim, nano, strace, rsync, sqlite, gettext-envsubst). GNU
+# coreutils provides join and a multi-argument readlink, and util-linux's mount
+# package provides mount; the packages replace the BusyBox applet links of the
+# same names, and the build asserts the GNU binaries win on PATH. Wolfi names
 # kcat's package kafkacat, and its util-linux-misc provides column. protobuf-dev
 # carries the well-known .proto includes that schemas import through protoc.
 # Wolfi packages ship debug symbols in static archives and in the large
@@ -30,6 +33,7 @@ RUN apk add --no-cache \
     make \
     bash \
     ca-certificates \
+    coreutils \
     tzdata \
     curl \
     wget \
@@ -65,6 +69,7 @@ RUN apk add --no-cache \
     nushell \
     zsh \
     unzip \
+    mount \
     util-linux-misc \
     zstd \
     htop \
@@ -88,10 +93,14 @@ RUN apk add --no-cache \
     socat \
     aws-cli-2 \
     docker-cli-buildx \
-    && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh
+    && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh \
+    && case "$(readlink -f "$(command -v readlink)")" in */busybox) echo 'readlink still resolves to busybox' >&2; exit 1 ;; esac \
+    && readlink --version | grep -q 'GNU coreutils' \
+    && join --version | grep -q 'GNU coreutils' \
+    && mount --version | grep -q 'util-linux'
 
 RUN docker compose version && docker buildx version
-RUN for c in git make bash curl jq kcat column protoc rg fd gpg gpg2 gpg-agent gpgconf ssh ssh-add ssh-agent scp sftp ssh-keygen ssh-keyscan pdftotext ps sudo gcc g++ cc file dash elvish fish nu zsh unzip patch wget nc ip ifconfig nslookup dig ldd getent getconf pinentry fc-list zstd htop vim nano strace rsync sqlite3 envsubst gh glab useradd node npm docker gosu python3 pip3 socat aws setsid; do command -v "$c" >/dev/null || { echo "missing $c"; exit 1; }; done
+RUN for c in git make bash curl jq kcat column protoc rg fd gpg gpg2 gpg-agent gpgconf ssh ssh-add ssh-agent scp sftp ssh-keygen ssh-keyscan pdftotext ps sudo gcc g++ cc file dash elvish fish nu zsh unzip patch wget nc ip ifconfig nslookup dig ldd getent getconf pinentry fc-list zstd htop vim nano strace rsync sqlite3 envsubst gh glab useradd node npm docker gosu python3 pip3 socat aws setsid join mount; do command -v "$c" >/dev/null || { echo "missing $c"; exit 1; }; done
 RUN test -f /usr/share/zoneinfo/Europe/Prague
 
 # ── Extra user-specified packages (no Dockerfile edit needed) ────────

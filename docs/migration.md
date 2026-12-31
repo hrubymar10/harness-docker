@@ -35,6 +35,9 @@ The base image restores the common tools from the Alpine-era image, including
 `patch`, `wget`, `nc`, `ip`, `ifconfig`/`route`, `nslookup`/`dig`,
 `ldd`/`getent`/`getconf`, `pinentry`, and the `fc-*` font tools. It also adds
 `zstd`, `htop`, `vim`, `nano`, `strace`, `rsync`, `sqlite3`, and `envsubst`.
+It also installs GNU `coreutils` (so `join` exists and `readlink` takes
+multiple arguments) and util-linux's `mount`; the packages replace the BusyBox
+applet links of the same names.
 
 Wolfi does not pull `tzdata` in transitively; the image installs it explicitly
 so `/usr/share/zoneinfo` and Python `zoneinfo` lookups such as `Europe/Prague`

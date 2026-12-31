@@ -74,7 +74,9 @@ container-wide XDG environment; only customized XDG variables are forwarded.
 
 The Wolfi-based image installs Docker tooling, Git, GitHub and GitLab CLIs,
 AWS CLI, Node.js 24 LTS tooling, Python tooling, debuggers, language servers,
-`rsync`, `column`, time zone data, `kcat` (Kafka client), `protoc` with the
+`rsync`, `column`, GNU `coreutils` (providing `join` and a multi-argument
+`readlink`), `mount` from util-linux, time zone data, `kcat` (Kafka client),
+`protoc` with the
 protobuf well-known type definitions, the optional `mise` tool (see
 [mise](#mise)), the optional
 Go and Rust toolchains (see
