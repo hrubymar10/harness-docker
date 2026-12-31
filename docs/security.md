@@ -247,7 +247,16 @@ user's temporary files to sandbox processes.
   later compiles. The sccache cache directory
   (`${SCCACHE_DIR:-~/.cache/sccache}`) is mounted read-write too and shared by
   every sandbox container and generation, so a sandbox can write cache entries,
-  including compromised ones, that other builds then reuse.
+  including compromised ones, that other builds then reuse. The writable
+  rustup store (`${RUSTUP_SANDBOX_DIR:-~/.rustup-harness-docker}`) is
+  mounted read-write and shared the same way: a sandbox can install toolchains
+  into it, including compromised ones, that other sessions and host builds
+  then run. Each generation's `settings.toml` (the default toolchain) lives
+  under its own `gen-<image toolchain name>` directory, which keeps the
+  generations out of each other's way in normal use, but nothing enforces
+  that: the whole store is one read-write mount, so a compromised sandbox can
+  change any generation's `settings.toml` too; the shared `toolchains/` store
+  it can write is where installed toolchains live.
 - TLS trust comes from the image's OS store, which every rebuild upgrades.
   Programs that ship their own root store, such as Node's bundled store, the
   harness CLIs built on embedded runtimes, and the browser toolchain's

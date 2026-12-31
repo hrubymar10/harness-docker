@@ -3,6 +3,26 @@
 # harness-docker runs login shells that read /etc/profile; keep the tool
 # locations added by image ENV PATH directives present even if a profile
 # rebuilds PATH.
+#
+# The entrypoint's rustup seed-failure fallback (RUSTUP_HOME=/usr/local/rustup)
+# reaches only the entrypoint process; a login shell this session starts runs
+# with the container's configured environment, where the compose value still
+# names the home the seed could not write. A failed seed leaves the fallback
+# home named in the marker below, and the shell re-applies it. The same logic
+# runs in the session wrapper (scripts/harness-session.sh), and
+# `harness-docker-ctrl shell` passes the marker's home with `docker exec -e`.
+# HARNESS_DOCKER_RUSTUP_FALLBACK_FILE names the marker for tests; the image
+# path is fixed otherwise.
+_rustup_fallback=${HARNESS_DOCKER_RUSTUP_FALLBACK_FILE:-/run/harness-docker/rustup-fallback-home}
+if [ -r "$_rustup_fallback" ]; then
+  _rustup_fallback_home=$(cat "$_rustup_fallback" 2>/dev/null) || _rustup_fallback_home=""
+  if [ -n "$_rustup_fallback_home" ]; then
+    RUSTUP_HOME=$_rustup_fallback_home
+    export RUSTUP_HOME
+  fi
+fi
+unset _rustup_fallback _rustup_fallback_home
+
 case ":$PATH:" in
   *:/usr/local/go/bin:*) ;;
   *) PATH="/usr/local/go/bin:$PATH" ;;

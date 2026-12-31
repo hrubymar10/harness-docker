@@ -157,11 +157,54 @@ the final copy. Go installs with `scripts/go-install.sh` plus `gopls`. Rust
 installs with `scripts/rust-install.sh` through `rustup-init`, the glibc build
 for the architecture from `static.rust-lang.org`, checked against its published
 SHA-256. The toolchain lands in `/usr/local/rustup` and `/usr/local/cargo` on a
-minimal profile with `rustfmt`, `clippy`, and `rust-analyzer`; the container user
-cannot install further toolchains with `rustup`. A project whose
+minimal profile with `rustfmt`, `clippy`, and `rust-analyzer`. The image's
+rustup home stays read-only for sessions. Instead, with Rust on the controller
+mounts a writable rustup store from the host at
+`${RUSTUP_SANDBOX_DIR:-$HOST_HOME/.rustup-harness-docker}` and the container
+points `RUSTUP_HOME` at the store's per-generation subdirectory,
+`gen-<image toolchain name>` (the resolved version plus the target triple), and
+seeds it at every start: the image's `settings.toml` is copied in with the
+image's toolchain as the default under its `image-<toolchain name>` name, and
+`toolchains/image-<name>` links to the image's copy. The `image-` name is one
+no real toolchain can have, so an image link left behind by an earlier
+generation can never shadow a project's pin to a real toolchain of the same
+name. The tradeoff is that a pin naming the image's own toolchain is no longer
+served by that link either: rustup downloads a real copy of it into the shared
+store, a one-time download that fails while offline (the image's copy stays
+the default the seed points at). A default set with `rustup default` is the
+user's choice and survives
+the seed as long as the toolchain it names resolves; only a missing or
+unresolvable default is re-pointed at the image's toolchain. The generation
+key means a rebuild that changes the Rust version seeds a fresh directory and
+can never re-point the default or remove a toolchain link that a session
+still running on the previous generation uses: each generation's container
+environment names its own directory, fixed when the container was created.
+The `toolchains` directory of every generation is a symlink to the store's
+shared `toolchains/`, where the image links and the toolchains a user
+installs are kept across generations and never pruned by the seed — a link
+that no longer resolves after an image upgrade may still be in use by
+another generation, so removing stale links is manual cleanup:
+`rm "$RUSTUP_HOME/../toolchains/<name>"` (or
+`rm ~/.rustup-harness-docker/toolchains/<name>`). `rustup default` inside the
+sandbox therefore applies to the current generation only; a project whose
 `rust-toolchain.toml` pins a channel or version other than the installed one
-therefore does not build in the sandbox, because `RUSTUP_HOME` is read-only; set
-`RUST_VERSION` to that pin and rebuild. `EXTRA_GO_PACKAGES` and
+can install its pin (`rustup toolchain install`, or rustup resolving the file
+itself), and an installed toolchain persists across rebuilds.
+`RUSTUP_SANDBOX_DIR` in `config/.env` moves the host directory. The
+generation name follows the platform the image is built for (it defaults to
+the host machine); the seed refuses a directory that names another image
+generation and the container then falls back to the read-only image home.
+`CARGO_HOME` is unaffected and stays the host's `~/.cargo`, so a
+user-installed toolchain shares the host's registry and git caches. The
+installed toolchains live on the host (roughly 0.6–1.5 GB each) and are
+removed by deleting their directories under the store's shared `toolchains/`.
+When the directory cannot be created the mount is skipped and the sandbox
+keeps the read-only image home, as before: set `RUST_VERSION` to that pin and
+rebuild. When the seed instead fails on an existing mount (a home the session
+user cannot write, for example), the container falls back to the read-only
+image home at start and marks it, so `harness-docker-ctrl shell` sessions and
+login shells also get the read-only home instead of the unusable one; a plain
+`docker exec` that enters the container directly does not. `EXTRA_GO_PACKAGES` and
 `EXTRA_CARGO_PACKAGES` (`cargo install --locked`) add packages and are errors
 while their toolchain is off. A Rust image also carries `cargo-audit`,
 `cmake`, `perl`, and `sccache` from Wolfi's prebuilt packages (none depends on
@@ -185,6 +228,9 @@ When a toolchain resolves to a version, the controller creates missing host
 cache directories and mounts them: `${GOPATH}/pkg` at `~/go/pkg` for Go, and
 `registry` and `git` under `${CARGO_HOME:-~/.cargo}` at the same paths for Rust.
 With Rust on it also creates and mounts
+`${RUSTUP_SANDBOX_DIR:-$HOME/.rustup-harness-docker}` at the same path as
+the writable rustup store described above (the container points `RUSTUP_HOME`
+at its `gen-<image toolchain name>` subdirectory), and
 `${SCCACHE_DIR:-~/.cache/sccache}` at the same path, so `sccache` shares one
 compile cache across all sandbox containers and generations. Host builds on
 macOS do not share it: the host rustc targets darwin while the container

@@ -667,6 +667,9 @@ COPY scripts/git-wrapper.sh    /usr/bin/git
 COPY scripts/docker-wrapper.sh /usr/bin/docker
 COPY scripts/harness-session.sh /usr/local/bin/harness-session
 COPY scripts/entrypoint.sh     /usr/local/bin/entrypoint.sh
+# Kept beside entrypoint.sh so an edit to the seed does not invalidate the
+# shared lower layers the earlier stages build on.
+COPY scripts/rustup-seed.sh    /usr/local/lib/harness-docker/rustup-seed.sh
 COPY scripts/go-cache-trim.sh  /usr/local/bin/go-cache-trim
 COPY docker/gitignore-global   /etc/gitignore_global
 COPY docker/gitconfig-system   /etc/gitconfig
@@ -792,6 +795,7 @@ RUN t=$(mktemp -d) \
  && rm -rf "$t" /root/.outside.git
 RUN chmod +x /usr/bin/git /usr/bin/docker /usr/local/bin/entrypoint.sh /usr/local/bin/go-cache-trim \
       /usr/local/bin/harness-session /etc/profile.d/harness-path.sh \
+      /usr/local/lib/harness-docker/rustup-seed.sh \
     && mkdir -p /usr/local/lib/harness-docker/guard-bin \
     && ln -sf /usr/bin/git /usr/local/lib/harness-docker/guard-bin/git \
     && ln -sf /usr/bin/docker /usr/local/lib/harness-docker/guard-bin/docker \

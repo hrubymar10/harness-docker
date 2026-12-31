@@ -29,7 +29,13 @@ esac
 MOCK
 printf '#!/bin/bash\necho "${MOCK_GO_OUT:-go version go1.24.3 darwin/arm64}"\n' > "$TMP/hostgo/go"
 printf '#!/bin/bash\necho "${MOCK_RUSTC_OUT:-rustc 1.83.0 (90b35a623 2024-11-26)}"\n' > "$TMP/hostrust/rustc"
-chmod +x "$TMP/bin/curl" "$TMP/hostgo/go" "$TMP/hostrust/rustc"
+chmod +x "$TMP/bin/curl" "$TMP/hostgo/go" "$TMP/hostrust/rustc" "$TMP/hostjava/java" "$TMP/hostjava/java-home" "$TMP/darwin/uname"
+# A deterministic uname: -m answers MOCK_UNAME_M (default x86_64) so the
+# rustup generation name does not depend on the machine running the test, and
+# a bare uname answers Linux (the Darwin java branch drives its own uname
+# ahead of this one in PATH).
+printf '#!/bin/bash\ncase "$*" in\n  -m) echo "${MOCK_UNAME_M:-x86_64}" ;;\n  *) echo Linux ;;\nesac\n' > "$TMP/tools/uname"
+chmod +x "$TMP/tools/uname"
 
 # A host slackcli for the auto probe, and the HOME fixtures it may find. The
 # real-config fixture carries workspaces.json, the file slackcli writes for
@@ -333,7 +339,10 @@ home="$TMP/home"; mkdir -p "$home"/{.claude,.codex,.pi/agent,.vibe,.config/openc
 render() { # VAR=value... -> compose config of the base file plus the toolchain override
   (
     export HOST_HOME="$home" HOME="$home"
+    # The mocked uname keeps the rustup generation name off the real machine.
+    export PATH="$TMP/tools:$PATH"
     unset GOPATH CARGO_HOME SCCACHE SCCACHE_DIR SCCACHE_CACHE_SIZE GO_VERSION RUST_VERSION \
+      RUSTUP_SANDBOX_DIR \
       E2E_BROWSER_TOOLCHAIN SECURITY_TOOLCHAIN SECURITY_VERSION \
       PUPPETEER_SKIP_DOWNLOAD PUPPETEER_EXECUTABLE_PATH PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD \
       SLACKCLI_TOOL SLACKCLI_VERSION MISE_TOOL MISE_VERSION
@@ -480,6 +489,56 @@ grep -Fq 'RUSTC_WRAPPER: sccache' <<< "$out"
 [[ $(wc -l < "$TMP/sccache-mode-warn" | tr -d ' ') == 1 ]]
 grep -Fq "Warning: SCCACHE must be yes or no (got 'maybe')" "$TMP/sccache-mode-warn"
 rm -rf "$home/.cache"
+
+# rustup: Rust on creates, mounts and points RUSTUP_HOME at the writable
+# home's per-generation directory (gen-<toolchain name>), even when the cargo
+# caches cannot be mirrored; Rust off mounts nothing and sets nothing.
+out=$(render RUST_VERSION=1.85.0)
+[[ -d "$home/.rustup-harness-docker" ]]
+grep -Fq "source: $home/.rustup-harness-docker" <<< "$out"
+grep -Fq "target: $home/.rustup-harness-docker" <<< "$out"
+grep -Fq "RUSTUP_HOME: $home/.rustup-harness-docker/gen-1.85.0-x86_64-unknown-linux-gnu" <<< "$out"
+out=$(render RUST_VERSION=1.87.0)
+grep -Fq "RUSTUP_HOME: $home/.rustup-harness-docker/gen-1.87.0-x86_64-unknown-linux-gnu" <<< "$out"
+out=$(render RUST_VERSION=1.85.0 "CARGO_HOME=$TMP/cargo-fail" 2>"$TMP/rustup-warn0")
+grep -Fq "RUSTUP_HOME: $home/.rustup-harness-docker/gen-1.85.0-x86_64-unknown-linux-gnu" <<< "$out"
+# An override for the host directory is respected.
+rm -rf "$TMP/rustup-custom"
+out=$(render RUST_VERSION=1.85.0 "RUSTUP_SANDBOX_DIR=$TMP/rustup-custom")
+[[ -d "$TMP/rustup-custom" ]]
+grep -Fq "source: $TMP/rustup-custom" <<< "$out"
+grep -Fq "target: $TMP/rustup-custom" <<< "$out"
+grep -Fq "RUSTUP_HOME: $TMP/rustup-custom/gen-1.85.0-x86_64-unknown-linux-gnu" <<< "$out"
+if grep -Fq "$home/.rustup-harness-docker" <<< "$out"; then echo 'default rustup dir used despite override' >&2; exit 1; fi
+# A failed directory creation warns, adds no mount and sets no RUSTUP_HOME:
+# the container then keeps the image's read-only home.
+printf 'file\n' > "$TMP/rustup-fail"
+out=$(render RUST_VERSION=1.85.0 "RUSTUP_SANDBOX_DIR=$TMP/rustup-fail" 2>"$TMP/rustup-warn")
+if grep -Fq "source: $TMP/rustup-fail" <<< "$out"; then echo 'failed rustup dir mounted' >&2; exit 1; fi
+if grep -Fq 'RUSTUP_HOME' <<< "$out"; then echo 'RUSTUP_HOME set despite unusable rustup dir' >&2; exit 1; fi
+grep -Fq "Warning: could not create toolchain cache directory $TMP/rustup-fail" "$TMP/rustup-warn"
+# Rust off: no rustup directory, mount or environment variable.
+rm -rf "$home/.rustup-harness-docker" "$TMP/rustup-custom" "$TMP/rustup-fail"
+out=$(render)
+[[ ! -e "$home/.rustup-harness-docker" && ! -e "$TMP/rustup-custom" ]]
+if grep -Fq 'RUSTUP_HOME' <<< "$out"; then echo 'RUSTUP_HOME set while Rust is off' >&2; exit 1; fi
+if grep -Fq 'harness-docker/rustup' <<< "$out"; then echo 'rustup mounted while Rust is off' >&2; exit 1; fi
+
+# The generation name follows the platform the image is built for, mapped the
+# way the image's rust-install.sh maps uname -m; the fake uname pins it.
+out=$(render RUST_VERSION=1.85.0 MOCK_UNAME_M=aarch64)
+grep -Fq "RUSTUP_HOME: $home/.rustup-harness-docker/gen-1.85.0-aarch64-unknown-linux-gnu" <<< "$out"
+out=$(render RUST_VERSION=1.85.0 MOCK_UNAME_M=amd64)
+grep -Fq "RUSTUP_HOME: $home/.rustup-harness-docker/gen-1.85.0-x86_64-unknown-linux-gnu" <<< "$out"
+# A machine the mapping does not know skips the mount and the environment
+# entirely, so the container keeps the image's read-only home.
+rm -rf "$home/.rustup-harness-docker"
+out=$(render RUST_VERSION=1.85.0 MOCK_UNAME_M=ppc64le 2>"$TMP/rustup-arch-warn")
+if grep -Fq 'RUSTUP_HOME' <<< "$out"; then echo 'RUSTUP_HOME set for an unknown machine' >&2; exit 1; fi
+if grep -Fq 'rustup-harness-docker' <<< "$out"; then echo 'rustup mounted for an unknown machine' >&2; exit 1; fi
+[[ ! -e "$home/.rustup-harness-docker" ]]
+[[ $(wc -l < "$TMP/rustup-arch-warn" | tr -d ' ') == 1 ]]
+grep -Fq "cannot map the machine ppc64le" "$TMP/rustup-arch-warn"
 
 # The Slack CLI mount: only when the tool resolves on; a missing directory is
 # created with mode 0700, an existing one keeps its mode, and an uncreatable

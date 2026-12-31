@@ -336,12 +336,50 @@ toolchain_compose_yaml() {
         echo "Warning: could not create toolchain cache directory $sccache_dir; skipping mount and sccache." >&2
       fi
     fi
+    # Writable rustup home: mounted from the host so a project whose
+    # rust-toolchain.toml pins another toolchain can install it. The
+    # entrypoint seeds it from the image's read-only home, making the image's
+    # toolchain the default under its image- name (a name no real toolchain
+    # can have, so the image's link cannot shadow a project's pin) and
+    # keeping a user default that still resolves. The home is per generation,
+    # keyed on the image's
+    # toolchain name (the resolved version plus the target triple, whose
+    # characters are all safe in a path), so a rebuild that changes the Rust
+    # version seeds a new generation directory and never re-points the
+    # default or removes toolchain links that sessions still running on the
+    # running on the previous generation use; the toolchain store itself is
+    # shared. The target triple follows the platform the image is built for,
+    # which defaults to the host machine and is mapped the same way the
+    # image's rust-install.sh maps `uname -m` inside the container; the seed
+    # verifies that the directory it is given names the image's toolchain, so
+    # a name derived for the wrong platform fails closed instead of letting
+    # two generations share one default. Like the sccache directory, a mount
+    # root that cannot be created is skipped with a warning, and Rust then
+    # behaves as before, with the image's read-only RUSTUP_HOME.
+    rustup_dir="${RUSTUP_SANDBOX_DIR:-$HOST_HOME/.rustup-harness-docker}"
+    rustup_ok=false
+    case "$(uname -m 2>/dev/null || true)" in
+      x86_64|amd64) rust_target=x86_64-unknown-linux-gnu ;;
+      aarch64|arm64) rust_target=aarch64-unknown-linux-gnu ;;
+      *)
+        echo "Warning: cannot map the machine $(uname -m 2>/dev/null || true) to a Rust target; skipping the per-generation rustup home." >&2
+        rust_target="" ;;
+    esac
+    if [[ -n "$rust_target" ]]; then
+      if mkdir -p "$rustup_dir" 2>/dev/null; then
+        volumes+=$'\n      - '"$rustup_dir:$rustup_dir"
+        rustup_gen="$rustup_dir/gen-${RUST_VERSION}-${rust_target}"
+        rustup_ok=true
+      else
+        echo "Warning: could not create toolchain cache directory $rustup_dir; skipping mount." >&2
+      fi
+    fi
     quote="'"
     mirror_cargo=false
     if [[ "$mounted" == true || "$cargo_home" == "$HOST_HOME"/* ]]; then
       mirror_cargo=true
     fi
-    if [[ "$sccache_ok" == true || "$mirror_cargo" == true ]]; then
+    if [[ "$sccache_ok" == true || "$mirror_cargo" == true || "$rustup_ok" == true ]]; then
       [[ -n "$env" ]] || env=$'\n    environment:'
       # The sccache settings apply whenever Rust is on, whether or not the
       # cargo caches could be mirrored: the wrapper is what makes builds share
@@ -351,6 +389,9 @@ toolchain_compose_yaml() {
         env+=$'\n      SCCACHE_DIR: '"'${sccache_dir//$quote/$quote$quote}'"
         env+=$'\n      CARGO_INCREMENTAL: \'0\''
         env+=$'\n      SCCACHE_CACHE_SIZE: '"'${sccache_size//$quote/$quote$quote}'"
+      fi
+      if [[ "$rustup_ok" == true ]]; then
+        env+=$'\n      RUSTUP_HOME: '"'${rustup_gen//$quote/$quote$quote}'"
       fi
       # Point cargo at the mirrored directory when it is mounted or lives in
       # the home directory, where the container user can create it.

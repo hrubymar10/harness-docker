@@ -998,8 +998,15 @@ check_mount() {
   die "directory is not mounted in the container: $workdir"
 }
 cmd_shell() {
-  check_current_container; local workdir shell_cmd; workdir=$(pwd); check_mount "$workdir"
+  check_current_container; local workdir shell_cmd fallback; workdir=$(pwd); check_mount "$workdir"
   shell_cmd=$(docker exec "$CURRENT_CONTAINER" printenv CONTAINER_SHELL 2>/dev/null || echo /bin/bash)
+  # A failed rustup seed leaves the read-only fallback home in the marker the
+  # session wrapper and the login-shell profile re-apply; a shell that enters
+  # the container directly reads neither, so pass the marker's home with -e.
+  fallback=$(docker exec "$CURRENT_CONTAINER" cat /run/harness-docker/rustup-fallback-home 2>/dev/null || true)
+  if [[ -n "$fallback" ]]; then
+    exec docker exec -it -u "${HOST_USER:-$(whoami)}" -e "RUSTUP_HOME=$fallback" -w "$workdir" "$CURRENT_CONTAINER" "$shell_cmd"
+  fi
   exec docker exec -it -u "${HOST_USER:-$(whoami)}" -w "$workdir" "$CURRENT_CONTAINER" "$shell_cmd"
 }
 cmd_exec() {

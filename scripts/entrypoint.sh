@@ -31,6 +31,37 @@ if [[ -n "${CARGO_HOME:-}" ]]; then
   chown "$HOST_USER:$HOST_USER" "$CARGO_HOME" 2>/dev/null || true
 fi
 
+# ── Writable rustup home ────────────────────────────────────────
+# With Rust in the image the controller mounts a writable rustup home and
+# points RUSTUP_HOME at it, so a project whose rust-toolchain.toml pins another
+# toolchain can install it (docs/setup.md). The image's own toolchain stays
+# the default: seed the mounted home from the read-only image home on every
+# start, as the session user, so everything the seed writes is already owned
+# by the user rustup runs as. If the seed cannot be done, fall back to the
+# image's read-only home, which is the behavior without the mount. The
+# fallback export reaches only this process, and sessions start through
+# docker exec with the container's configured environment, so a failed seed
+# also leaves the fallback home named in a marker that the session wrapper
+# and the login-shell profile re-apply (scripts/harness-session.sh,
+# scripts/profile-path.sh).
+if [[ -f /usr/local/rustup/settings.toml && -n "${RUSTUP_HOME:-}" \
+      && "$RUSTUP_HOME" != /usr/local/rustup ]]; then
+  if ! gosu "$HOST_USER" /usr/local/lib/harness-docker/rustup-seed.sh; then
+    echo "Warning: could not seed the writable rustup home $RUSTUP_HOME;" \
+         "using the image's read-only /usr/local/rustup" >&2
+    export RUSTUP_HOME=/usr/local/rustup
+    mkdir -p /run/harness-docker 2>/dev/null || true
+    if printf '%s\n' "$RUSTUP_HOME" > /run/harness-docker/rustup-fallback-home 2>/dev/null; then
+      chmod 644 /run/harness-docker/rustup-fallback-home
+    else
+      echo "Warning: could not write the rustup fallback marker;" \
+           "docker exec sessions keep the unusable RUSTUP_HOME" >&2
+    fi
+  else
+    rm -f /run/harness-docker/rustup-fallback-home
+  fi
+fi
+
 if [[ -n "${PI_PACKAGE_DIR:-}" ]]; then
   mkdir -p "$PI_PACKAGE_DIR"
   chown "$HOST_USER:$HOST_USER" "$PI_PACKAGE_DIR" 2>/dev/null || true
