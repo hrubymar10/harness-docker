@@ -724,6 +724,12 @@ grep -Fq "readlink --version | grep -q 'GNU coreutils'" "$ROOT/Dockerfile" || { 
 grep -Fq "join --version | grep -q 'GNU coreutils'" "$ROOT/Dockerfile" || { echo 'the build must assert GNU join' >&2; exit 1; }
 grep -Fq "mount --version | grep -q 'util-linux'" "$ROOT/Dockerfile" || { echo 'the build must assert util-linux mount' >&2; exit 1; }
 grep -Fq 'RUN test -f /usr/share/zoneinfo/Europe/Prague' "$ROOT/Dockerfile"
+# The base image carries Pillow and zstandard from Wolfi and pypdf from its
+# pinned PyPI wheel, and the build imports all three.
+grep -Fq 'py3.14-pillow' "$ROOT/Dockerfile"
+grep -Fq 'py3.14-zstandard' "$ROOT/Dockerfile"
+grep -Fq 'ARG PYPDF_VERSION=7.4.2' "$ROOT/Dockerfile"
+grep -Fq "RUN python3 -c 'import PIL, zstandard, pypdf'" "$ROOT/Dockerfile"
 grep -Fq 'test "$(npm root -g)" = /usr/local/lib/node_modules' "$ROOT/Dockerfile"
 grep -Fq "node -e 'require(\"typescript\")'" "$ROOT/Dockerfile"
 grep -Fq 'FROM base AS install-shellcheck' "$ROOT/Dockerfile"
@@ -741,6 +747,7 @@ awk '/^FROM base AS install-mise/ {s=1} /^FROM base AS install-cargo-deny/ {s=0}
 grep -Fq 'ARG CARGO_DENY_VERSION=0.22.3' "$ROOT/Dockerfile"
 for sha in \
   11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e \
+  50c057d2928b337757944aff50d9da4f72666381f9f94f3684f490f1380bd3f7 \
   67c620344c90f87fe229844d537bc45499c9e6bb93efeb136d0ccf05b6f51aed \
   05e5e54d05d5babc491f7eae3173a55d73a17101c0391d0d9102b09578db1119 \
   a80d4acd501f0e48daee4d6575d77fbcc73148d6fbef2f95d2c4777e3f13cc57 \

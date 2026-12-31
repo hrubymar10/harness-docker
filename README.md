@@ -62,7 +62,8 @@ differ from Alpine's for several common tools (see
 notice; set `WOLFI_MIGRATION_DONE=1` in `config/.env` to suppress it. The image
 also carries `rsync`, `column`, GNU `coreutils` (including `join` and a
 multi-argument `readlink`), `mount` from util-linux, time zone data, `kcat`
-(Kafka client), and `protoc` with the protobuf well-known type definitions. mise, which installs
+(Kafka client), `protoc` with the protobuf well-known type definitions, and the
+Python modules Pillow, zstandard, and pypdf. mise, which installs
 the tool versions a project pins, is optional and switched by `MISE_TOOL`
 (`yes`, `auto`, or `no`; default `auto`, which enables it when the host has
 `mise` in `PATH`); when it is on, the image installs the pinned stripped
