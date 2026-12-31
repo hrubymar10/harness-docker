@@ -656,7 +656,9 @@ writable layer, where Go alone only drops entries unused for five days; build
 cache keys include the worktree path, so many worktrees each produce their own
 entries. The entrypoint validates `GO_CACHE_CAP_GB` (default 40) at start-up and
 refuses to start with an invalid value, then runs `go-cache-trim` in the
-background as the host user. Every five minutes it trims the cache once it
+background as the host user. The trim runs only when `GOCACHE` is set, which
+the compose setup does; a plain `docker run` without that variable starts
+without the cap and the trim loop. Every five minutes it trims the cache once it
 exceeds the cap: first the entries unused for a day, then, while it is still
 above, those unused for six, four, three, and two hours. Entries used within
 the last two hours always stay. Go refreshes an entry's modification time when

@@ -787,6 +787,9 @@ COPY scripts/entrypoint.sh     /usr/local/bin/entrypoint.sh
 # Kept beside entrypoint.sh so an edit to the seed does not invalidate the
 # shared lower layers the earlier stages build on.
 COPY scripts/rustup-seed.sh    /usr/local/lib/harness-docker/rustup-seed.sh
+# Kept beside the seed so an edit to the trim hook also does not invalidate the
+# shared lower layers.
+COPY scripts/go-cache-entrypoint.sh /usr/local/lib/harness-docker/go-cache-entrypoint.sh
 COPY scripts/go-cache-trim.sh  /usr/local/bin/go-cache-trim
 COPY docker/gitignore-global   /etc/gitignore_global
 COPY docker/gitconfig-system   /etc/gitconfig

@@ -78,7 +78,8 @@ which installs a toolchain only when the host has it; Go also brings
 `cargo-deny`, `cmake`, `perl`, and a shared `sccache` compile cache, and Java
 installs the Wolfi `openjdk` package of the host's major version, about
 260 MB). The Go build cache is
-capped by `GO_CACHE_CAP_GB` (default 40) and trimmed in the background (see
+capped by `GO_CACHE_CAP_GB` (default 40) and trimmed in the background when
+`GOCACHE` is set, which the compose setup does (see
 [Disk usage](docs/setup.md#disk-usage)). A toolchain that
 is off leaves stub
 commands that explain how to enable it. The optional browser/E2E toolchain is

@@ -248,9 +248,10 @@ mkdir -p "$HOST_HOME/.config"
 chown "$HOST_USER:$HOST_USER" "$HOST_HOME/.config"
 
 # ── Go build cache trim ─────────────────────────────────────────
-# The check runs in the foreground so a bad setting fails the start; see the script.
-gosu "$HOST_USER" /usr/local/bin/go-cache-trim --check
-gosu "$HOST_USER" /usr/local/bin/go-cache-trim &
+# The sourced helper skips the trim entirely without GOCACHE, so a plain
+# `docker run` starts; with GOCACHE set it fails closed on a bad setting.
+# shellcheck source=scripts/go-cache-entrypoint.sh
+. /usr/local/lib/harness-docker/go-cache-entrypoint.sh
 
 # ── Drop to host user and exec CMD ──────────────────────────────
 exec gosu "$HOST_USER" "$@"
