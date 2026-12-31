@@ -5,6 +5,7 @@
 case "${0##*/}" in
   go|gofmt|gopls) toolchain=go; setting=GO_TOOLCHAIN ;;
   cargo|rustc|rustup|rustfmt|cargo-clippy|clippy-driver|rust-analyzer) toolchain=rust; setting=RUST_TOOLCHAIN ;;
+  java|javac|jar) toolchain=java; setting=JAVA_TOOLCHAIN ;;
   chromium|chromium-browser) toolchain=browser; setting=E2E_BROWSER_TOOLCHAIN ;;
   *) toolchain=language; setting=the_matching_TOOLCHAIN_setting ;;
 esac

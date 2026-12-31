@@ -246,6 +246,19 @@ RUN set -e; \
       node -e 'require("/out/usr/local/lib/node_modules/puppeteer-core"); console.log("puppeteer-core ok")'; \
     fi
 
+# The Java toolchain stage. Like the language toolchains it is keyed on its
+# version build arg, but the packages are Wolfi's openjdk-<major> set and are
+# installed in the final stage, where a package set cannot be moved into /out;
+# the stubs for the off state are built here.
+FROM base AS install-java
+ARG JAVA_VERSION=""
+COPY scripts/toolchain-stub.sh scripts/install-toolchain-stubs.sh /tmp/
+RUN set -e; \
+    mkdir -p /out/usr/local/bin /out/usr/local/lib/harness-docker; \
+    if [ -z "$JAVA_VERSION" ]; then \
+      /tmp/install-toolchain-stubs.sh /out java javac jar; \
+    fi
+
 # ── Upstream release binaries ────────────────────────────────────
 # Wolfi packages cannot supply shellcheck, cargo-deny or mise. All three install
 # from pinned upstream release archives with per-architecture SHA-256 checks in
@@ -535,6 +548,26 @@ COPY --from=install-slackcli /out/ /
 # directory merges, so the global modules from `base` (typescript, pyright and
 # any EXTRA_NPM_PACKAGES) are preserved, not replaced.
 COPY --from=install-browser /out/ /
+# The Java toolchain comes as Wolfi packages: openjdk-<major> and its
+# default-jdk meta package, so java, javac and jar all resolve, about 260 MB
+# when on. The off-state stubs from install-java live in /usr/local/bin, ahead
+# of /usr/bin in PATH, so they are removed here before the real binaries land
+# in /usr/bin. JAVA_HOME comes from the compose file, set only when the
+# toolchain is on, so a JDK installed through EXTRA_PACKAGES is not hidden
+# behind a dangling variable.
+COPY --from=install-java /out/ /
+ARG JAVA_VERSION=""
+RUN if [ -n "$JAVA_VERSION" ]; then \
+      rm -f /usr/local/bin/java /usr/local/bin/javac /usr/local/bin/jar; \
+      apk add --no-cache "openjdk-${JAVA_VERSION}" "openjdk-${JAVA_VERSION}-default-jdk" \
+        && sh /usr/local/lib/harness-docker/prune-wolfi-image.sh packages "openjdk-${JAVA_VERSION}" "openjdk-${JAVA_VERSION}-default-jdk" \
+        && java -version >/dev/null && javac -version >/dev/null \
+        && mkdir -p /tmp/jar-smoke && touch /tmp/jar-smoke/Sentinel.txt \
+        && jar cf /tmp/jar-smoke/smoke.jar -C /tmp/jar-smoke Sentinel.txt && rm -rf /tmp/jar-smoke \
+        && javac_real=$(readlink -f "$(command -v javac)") \
+        && ln -sfn "$(dirname "$(dirname "$javac_real")")" /usr/lib/jvm/harness-docker-java \
+        && test -f /usr/lib/jvm/harness-docker-java/release; \
+    fi
 # With Rust on, the image adds cargo-audit, cmake, perl and sccache from Wolfi,
 # which ship prebuilt binaries and do not depend on Wolfi's own rust or cargo,
 # so they never shadow the rustup toolchain. cargo-deny comes from its pinned

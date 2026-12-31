@@ -69,10 +69,13 @@ release, which adds about 150 MB; its installs last until the next rebuild, and
 project configurations are trusted only through `mise trust` or
 `MISE_TRUSTED_CONFIG_PATHS` (see [mise](docs/setup.md#mise)).
 
-The Go and Rust toolchains are optional and switched by `GO_TOOLCHAIN` and
-`RUST_TOOLCHAIN` (`yes`, `auto`, or `no`; default `auto`, which installs a
-toolchain only when the host has it; Rust also brings `cargo-audit`,
-`cargo-deny`, `cmake`, `perl`, and a shared `sccache` compile cache). The Go build cache is
+The Go, Rust, and Java toolchains are optional and switched by `GO_TOOLCHAIN`,
+`RUST_TOOLCHAIN`, and `JAVA_TOOLCHAIN` (`yes`, `auto`, or `no`; default `auto`,
+which installs a toolchain only when the host has it; Rust also brings
+`cargo-audit`,
+`cargo-deny`, `cmake`, `perl`, and a shared `sccache` compile cache, and Java
+installs the Wolfi `openjdk` package of the host's major version, about
+260 MB). The Go build cache is
 capped by `GO_CACHE_CAP_GB` (default 40) and trimmed in the background (see
 [Disk usage](docs/setup.md#disk-usage)). A toolchain that
 is off leaves stub

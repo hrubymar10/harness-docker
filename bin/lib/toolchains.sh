@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 
-# Language toolchains that the image can include (Go, Rust) plus the browser/E2E
-# and security audit toolchains and the Slack CLI and mise tools. Go and Rust
+# Language toolchains that the image can include (Go, Rust, Java) plus the
+# browser/E2E and security audit toolchains and the Slack CLI and mise tools.
+# Go, Rust and Java
 # are switched by
 # <NAME>_TOOLCHAIN=yes|auto|no (default auto) and resolved on the host before
 # the build into a <NAME>_VERSION build argument; an empty version means the
@@ -35,6 +36,21 @@ TOOLCHAIN_MISE_VERSION=2026.12.10
 
 TOOLCHAIN_GO_FALLBACK=go1.26.0
 TOOLCHAIN_GO_RE='^go[0-9]+\.[0-9]+(\.[0-9]+)?((rc|beta)[0-9]+)?$'
+
+# The Java major the image installs under JAVA_TOOLCHAIN=yes when the host has
+# no detectable java. There is no network lookup: Wolfi ships one openjdk
+# package per major, so the fallback is a package name, not a release version.
+TOOLCHAIN_JAVA_FALLBACK=25
+
+# The Java majors Wolfi currently packages (the APKINDEX ships openjdk-7, 8
+# and 10 through 27; there is no 9 and no 14). Under auto, a host major
+# outside this list falls back to TOOLCHAIN_JAVA_FALLBACK with a warning,
+# because an unpkgaged major would fail the image build at
+# `apk add openjdk-<major>`. The list is hardcoded and grows with Wolfi, so a
+# host on a newer unpackaged major also falls back until it is updated. An
+# explicit JAVA_VERSION pin is never redirected: an unpackaged pin still
+# fails the build.
+TOOLCHAIN_JAVA_WOLFI_MAJORS=" 7 8 10 11 12 13 15 16 17 18 19 20 21 22 23 24 25 26 27 "
 
 # Stable Go release from the Go project, e.g. go1.26.1; empty when unreachable.
 # The first line is cut without a pipe: under bash 5.3 on this class of host,
@@ -86,6 +102,47 @@ toolchain_host_rust() {
   if [[ "$out" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then printf '%s' "$out"
   elif [[ "$out" =~ ^[0-9]+\.[0-9]+\.[0-9]+- ]]; then printf prerelease
   fi
+}
+
+# The host's Java major, empty when Java is missing or prints something
+# unexpected. Every macOS carries /usr/bin/java, but it is a stub that fails
+# and can pop an install dialog until a JDK exists, so Darwin counts Java only
+# when /usr/libexec/java_home succeeds, and reads the version from the release
+# file inside that home; the bare /usr/bin/java stub is never run. Elsewhere,
+# `java -version` that exits 0 is the probe, and its first line is the source
+# (as `openjdk version "21.0.7"`). Both sources share one mapping: a legacy
+# 1.8.0_x line means 8, and anything unparseable is not a version to pin.
+toolchain_host_java() {
+  local out major probe
+  # The macOS helper lives at a fixed absolute path, so the usual PATH mock
+  # cannot stand in for it; tests point TOOLCHAIN_JAVA_HOME_PROBE at a stub
+  # instead. Everything else stays behind the uname gate.
+  probe=${TOOLCHAIN_JAVA_HOME_PROBE:-/usr/libexec/java_home}
+  if [[ "$(uname 2>/dev/null || true)" == Darwin ]]; then
+    local home
+    home=$("$probe" >/dev/null 2>&1 && "$probe" 2>/dev/null) || return 0
+    [[ -n "$home" && -r "$home/release" ]] || return 0
+    out=$(awk -F'"' '/^JAVA_VERSION="/ {print $2; exit}' "$home/release") || out=""
+  else
+    command -v java >/dev/null 2>&1 || return 0
+    # A JAVA_TOOL_OPTIONS set on the host makes java print a `Picked up…`
+    # banner first, so take the first line that carries the version, not the
+    # first line.
+    out=$(java -version 2>&1 | awk '/version "/ {print; exit}' 2>/dev/null) || out=""
+    out=$(printf '%s' "$out" | sed 's/.*version[" ]*"\([0-9][0-9]*\)\(\.[0-9][0-9]*\)\{0,1\}.*/\1\2/') || out=""
+  fi
+  case "$out" in
+    1.*)
+      major=${out#1.}
+      major=${major%%.*}
+      [[ "$major" == [0-9]* ]] || return 0
+      printf '%s' "$major" ;;
+    [0-9]*)
+      major=${out%%.*}
+      [[ "$major" == [0-9]* ]] || return 0
+      printf '%s' "$major" ;;
+    *) return 0 ;;
+  esac
 }
 
 # Whether the host wants the Slack CLI: a slackcli in PATH (whose macOS binary
@@ -151,6 +208,7 @@ toolchain_resolve_one() {
 # Validate and resolve both toolchains, the browser and security audit
 # toolchains, and the Slack CLI and mise tools; exports GO_TOOLCHAIN,
 # RUST_TOOLCHAIN, GO_VERSION and RUST_VERSION (empty when off),
+# JAVA_TOOLCHAIN and JAVA_VERSION (empty when off),
 # E2E_BROWSER_TOOLCHAIN (yes or no), BROWSER_VERSION, SECURITY_TOOLCHAIN (yes
 # or no), SECURITY_VERSION, SLACKCLI_TOOL, SLACKCLI_VERSION, MISE_TOOL and
 # MISE_VERSION.
@@ -168,6 +226,52 @@ resolve_toolchains() {
   GO_VERSION="$TOOLCHAIN_RESULT"; GO_NOTE="$TOOLCHAIN_NOTE"
   toolchain_resolve_one Rust "$RUST_TOOLCHAIN" "${RUST_VERSION:-}" "$(toolchain_host_rust)" toolchain_latest_rust RUST
   RUST_VERSION="$TOOLCHAIN_RESULT"; RUST_NOTE="$TOOLCHAIN_NOTE"
+  # Java resolves like the language toolchains but carries no network lookup:
+  # the resolved version is a major that names Wolfi's openjdk-<major> package,
+  # and a host without java falls back to TOOLCHAIN_JAVA_FALLBACK under yes.
+  # Under auto, a host major Wolfi does not package falls back to it too, with
+  # a warning in the build; a pin is never redirected. A pin must be a plain
+  # major number; anything else stops the build.
+  JAVA_NOTE=""
+  JAVA_TOOLCHAIN="${JAVA_TOOLCHAIN:-auto}"
+  case "$JAVA_TOOLCHAIN" in
+    yes|auto)
+      version="${JAVA_VERSION:-}"
+      pinned=false
+      [[ -z "$version" ]] || pinned=true
+      if [[ -z "$version" ]]; then
+        version="$(toolchain_host_java)"
+        if [[ -z "$version" && "$JAVA_TOOLCHAIN" == yes ]]; then version="$TOOLCHAIN_JAVA_FALLBACK"; fi
+      fi
+      if [[ -n "$version" && ! "$version" =~ ^[0-9]+$ ]]; then
+        # A pin that is not a plain major dies in the build pass. Outside one
+        # the pin is kept, the way the language resolver keeps its pin, so the
+        # build pass sees and rejects it instead of `start` silently dropping
+        # it and building the image without Java.
+        if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then die "JAVA_VERSION must be a Java major version such as 25 (got '$version')"; fi
+        JAVA_NOTE="invalid version"
+      elif [[ "$pinned" == false && "$JAVA_TOOLCHAIN" == auto ]] \
+        && [[ " $TOOLCHAIN_JAVA_WOLFI_MAJORS " != *" $version "* ]]; then
+        # auto only: the host major has no Wolfi package, so the image build
+        # would fail at `apk add openjdk-<major>`; fall back to the LTS major
+        # instead. The fallback applies in both passes so the container
+        # environment and the build argument agree.
+        if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then
+          echo "Warning: Java $version is not packaged by Wolfi; using $TOOLCHAIN_JAVA_FALLBACK." >&2
+        else
+          JAVA_NOTE="host major not packaged by Wolfi"
+        fi
+        version="$TOOLCHAIN_JAVA_FALLBACK"
+      fi ;;
+    no)
+      [[ -z "${JAVA_VERSION:-}" || "${TOOLCHAIN_BUILD:-false}" != true ]] || echo "Note: JAVA_VERSION is ignored because JAVA_TOOLCHAIN=no." >&2
+      version="" ;;
+    *)
+      if [[ "${TOOLCHAIN_BUILD:-false}" == true ]]; then die "JAVA_TOOLCHAIN must be yes, auto, or no (got '$JAVA_TOOLCHAIN')"; fi
+      version=""
+      JAVA_NOTE="invalid mode" ;;
+  esac
+  JAVA_VERSION="$version"
   # The browser toolchain has no host version to resolve and no pin, so its
   # mode is only validated. Like the other toolchains, an invalid value stops
   # the build but only draws a note outside one. toolchain_compose_yaml adds
@@ -235,6 +339,7 @@ resolve_toolchains() {
       || die 'EXTRA_CARGO_PACKAGES is set but the Rust toolchain is not installed; set RUST_TOOLCHAIN=yes (or have Rust on the host with auto), or unset EXTRA_CARGO_PACKAGES'
   fi
   export GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION
+  export JAVA_TOOLCHAIN JAVA_VERSION
   export E2E_BROWSER_TOOLCHAIN BROWSER_VERSION
   export SECURITY_TOOLCHAIN SECURITY_VERSION
   export SLACKCLI_TOOL SLACKCLI_VERSION
@@ -264,6 +369,7 @@ print_toolchain_summary() {
   echo 'Toolchains (configured):'
   toolchain_status_line Go "$GO_TOOLCHAIN" "$GO_VERSION" "${GO_NOTE:-}" | sed 's/^/  /'
   toolchain_status_line Rust "$RUST_TOOLCHAIN" "$RUST_VERSION" "${RUST_NOTE:-}" | sed 's/^/  /'
+  toolchain_status_line Java "$JAVA_TOOLCHAIN" "${JAVA_VERSION:-}" "${JAVA_NOTE:-}" | sed 's/^/  /'
   toolchain_status_line Browser "$E2E_BROWSER_TOOLCHAIN" "${BROWSER_VERSION:-}" "${BROWSER_NOTE:-}" | sed 's/^/  /'
   toolchain_status_line Slack "$SLACKCLI_TOOL" "${SLACKCLI_VERSION:-}" "${SLACKCLI_NOTE:-}" | sed 's/^/  /'
   toolchain_status_line Mise "$MISE_TOOL" "${MISE_VERSION:-}" "${MISE_NOTE:-}" | sed 's/^/  /'
@@ -294,6 +400,14 @@ toolchain_compose_yaml() {
     env+=$'\n      PUPPETEER_SKIP_DOWNLOAD: \'true\''
     env+=$'\n      PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium-browser'
     env+=$'\n      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: \'1\''
+  fi
+  # JAVA_HOME too: set only when the Java toolchain is on. Unconditional, it
+  # would name the absent /usr/lib/jvm/harness-docker-java with the toolchain
+  # off, and the Gradle wrapper fails on a JAVA_HOME that is set but invalid
+  # instead of falling back to the java on PATH (a JDK from EXTRA_PACKAGES).
+  if [[ -n "${JAVA_VERSION:-}" ]]; then
+    [[ -n "$env" ]] || env=$'\n    environment:'
+    env+=$'\n      JAVA_HOME: /usr/lib/jvm/harness-docker-java'
   fi
   if [[ -n "${GO_VERSION:-}" && -n "${GOPATH:-}" ]]; then
     if mkdir -p "$GOPATH/pkg" 2>/dev/null; then

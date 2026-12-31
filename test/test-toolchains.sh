@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 # Resolved before any HOME override: the compose plugin may live only under the real ~/.docker.
 DOCKER_CONFIG_REAL="${DOCKER_CONFIG:-$HOME/.docker}"
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
-mkdir -p "$TMP/bin" "$TMP/hostgo" "$TMP/hostrust" "$TMP/tools"
+mkdir -p "$TMP/bin" "$TMP/hostgo" "$TMP/hostrust" "$TMP/hostjava" "$TMP/hostjava-mac" "$TMP/tools"
 # A PATH holding only what the resolver needs, so a real go or rustc on the
 # machine running the test cannot leak in as a host tool.
 for tool in bash awk sed head tr grep wc printf cat mkdir install ln dirname; do
@@ -29,6 +29,23 @@ esac
 MOCK
 printf '#!/bin/bash\necho "${MOCK_GO_OUT:-go version go1.24.3 darwin/arm64}"\n' > "$TMP/hostgo/go"
 printf '#!/bin/bash\necho "${MOCK_RUSTC_OUT:-rustc 1.83.0 (90b35a623 2024-11-26)}"\n' > "$TMP/hostrust/rustc"
+# java -version reports on stderr. The macOS probe (/usr/libexec/java_home)
+# lives beside it: MOCK_MAC_JAVA=stub|home|empty-home|bad-home switches what it
+# answers, so the Darwin branch can be exercised on any OS. The `java` the
+# Darwin branch must never run is the /usr/bin stub; the mock java here stands
+# in for it and the mac stub case proves it is not called.
+printf '#!/bin/bash\necho "${MOCK_JAVA_OUT:-openjdk version \\"21.0.7\\" 2025-04-15}" >&2\n' > "$TMP/hostjava/java"
+printf '#!/bin/bash\nif [[ "${MOCK_JAVA_RUN:-}" == 1 ]]; then echo "the bare java stub was run" >&2; fi\ncase "${MOCK_MAC_JAVA:-}" in\n  home)\n    [[ -r "$MOCK_JAVA_HOME/release" ]] || exit 1\n    echo "$MOCK_JAVA_HOME" ;;\n  empty-home) echo "" ;;\n  bad-home) echo "$TMP/no-such-home" ;;\n  *) exit 1 ;;\nesac\n' > "$TMP/hostjava/java-home"
+# A macOS JDK home fixture: release carries the major the probe parses, and a
+# uname that answers Darwin so the Darwin branch runs on any OS.
+mkdir -p "$TMP/mac-jdk/Contents/Home/bin" "$TMP/darwin"
+printf '#!/bin/bash\necho "${MOCK_JAVA_OUT:-openjdk version \\"21.0.7\\" 2025-04-15}" >&2\n' > "$TMP/mac-jdk/Contents/Home/bin/java"
+chmod +x "$TMP/mac-jdk/Contents/Home/bin/java"
+printf 'JAVA_VERSION="25.0.1"\nJAVA_PLATFORM="aarch64"\n' > "$TMP/mac-jdk/Contents/Home/release"
+# A legacy macOS JDK 8 home: its release names the version the old way.
+mkdir -p "$TMP/mac-jdk8/Contents/Home"
+printf 'JAVA_VERSION="1.8.0_402"\nJAVA_PLATFORM="x86_64"\n' > "$TMP/mac-jdk8/Contents/Home/release"
+printf '#!/bin/bash\necho Darwin\n' > "$TMP/darwin/uname"
 chmod +x "$TMP/bin/curl" "$TMP/hostgo/go" "$TMP/hostrust/rustc" "$TMP/hostjava/java" "$TMP/hostjava/java-home" "$TMP/darwin/uname"
 # A deterministic uname: -m answers MOCK_UNAME_M (default x86_64) so the
 # rustup generation name does not depend on the machine running the test, and
@@ -58,6 +75,7 @@ resolve() { # <host go: y|n> <host rust: y|n> VAR=value... -> "GO|RUST|GOMODE|RU
   shift 2
   (
     unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES \
+      JAVA_TOOLCHAIN JAVA_VERSION \
       E2E_BROWSER_TOOLCHAIN BROWSER_VERSION SECURITY_TOOLCHAIN SECURITY_VERSION \
       SLACKCLI_TOOL SLACKCLI_VERSION MISE_TOOL MISE_VERSION
     export PATH="$hostpath" TOOLCHAIN_BUILD=true
@@ -70,10 +88,35 @@ resolve() { # <host go: y|n> <host rust: y|n> VAR=value... -> "GO|RUST|GOMODE|RU
   ) 3>&2
 }
 
+# Java resolution in the same subshell shape: JAVA_VERSION|JAVA_TOOLCHAIN.
+resolve_java() { # <host java: y|n> <mac java_home: mock value|none> VAR=value... -> "JAVA_VERSION|JAVA_TOOLCHAIN"
+  local hostpath="$TMP/bin:$TMP/tools" mac=${2:-none}
+  [[ "$1" != y ]] || hostpath="$TMP/hostjava:$hostpath"
+  # Mac mode: uname answers Darwin, and the probe override points at the
+  # java-home stub, because /usr/libexec/java_home is not mockable by PATH.
+  if [[ "$mac" != none ]]; then hostpath="$TMP/hostjava:$TMP/darwin:$hostpath"; fi
+  shift 2
+  (
+    unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES \
+      JAVA_TOOLCHAIN JAVA_VERSION TOOLCHAIN_JAVA_HOME_PROBE \
+      E2E_BROWSER_TOOLCHAIN BROWSER_VERSION SECURITY_TOOLCHAIN SECURITY_VERSION \
+      SLACKCLI_TOOL SLACKCLI_VERSION MISE_TOOL MISE_VERSION MOCK_MAC_JAVA MOCK_JAVA_HOME MOCK_JAVA_RUN
+    export PATH="$hostpath" TOOLCHAIN_BUILD=true
+    [[ "$mac" == none ]] || export TOOLCHAIN_JAVA_HOME_PROBE="$TMP/hostjava/java-home"
+    for kv in "$@"; do export "${kv?}"; done
+    die() { echo "Error: $*" >&3; exit 1; }
+    # shellcheck source=bin/lib/toolchains.sh
+    source "$ROOT/bin/lib/toolchains.sh"
+    resolve_toolchains 2>/dev/null
+    printf '%s|%s' "$JAVA_VERSION" "$JAVA_TOOLCHAIN"
+  ) 3>&2
+}
+
 # Browser resolution in the same subshell shape: MODE|BROWSER_VERSION.
 resolve_browser() { # VAR=value... -> "E2E_BROWSER_TOOLCHAIN|BROWSER_VERSION"
   (
     unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES \
+      JAVA_TOOLCHAIN JAVA_VERSION \
       E2E_BROWSER_TOOLCHAIN BROWSER_VERSION SECURITY_TOOLCHAIN SECURITY_VERSION \
       SLACKCLI_TOOL SLACKCLI_VERSION MISE_TOOL MISE_VERSION
     export PATH="$TMP/bin:$TMP/tools" TOOLCHAIN_BUILD=true
@@ -91,6 +134,7 @@ resolve_browser() { # VAR=value... -> "E2E_BROWSER_TOOLCHAIN|BROWSER_VERSION"
 resolve_security() { # VAR=value... -> "SECURITY_TOOLCHAIN|SECURITY_VERSION"
   (
     unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES \
+      JAVA_TOOLCHAIN JAVA_VERSION \
       E2E_BROWSER_TOOLCHAIN BROWSER_VERSION SECURITY_TOOLCHAIN SECURITY_VERSION \
       SLACKCLI_TOOL SLACKCLI_VERSION MISE_TOOL MISE_VERSION
     export PATH="$TMP/bin:$TMP/tools" TOOLCHAIN_BUILD=true
@@ -119,6 +163,7 @@ resolve_slack() { # <host slackcli: y|n|empty-dir> <config dir: y|n|host-home> V
   shift 2
   (
     unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES \
+      JAVA_TOOLCHAIN JAVA_VERSION \
       E2E_BROWSER_TOOLCHAIN BROWSER_VERSION SECURITY_TOOLCHAIN SECURITY_VERSION \
       SLACKCLI_TOOL SLACKCLI_VERSION MISE_TOOL MISE_VERSION
     export PATH="$hostpath" TOOLCHAIN_BUILD=true HOME="$home" HOST_HOME="$home"
@@ -139,6 +184,7 @@ resolve_mise() { # <host mise: y|n> VAR=value... -> "MISE_VERSION|MISE_TOOL"
   shift
   (
     unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES \
+      JAVA_TOOLCHAIN JAVA_VERSION \
       E2E_BROWSER_TOOLCHAIN BROWSER_VERSION SECURITY_TOOLCHAIN SECURITY_VERSION \
       SLACKCLI_TOOL SLACKCLI_VERSION MISE_TOOL MISE_VERSION
     export PATH="$hostpath" TOOLCHAIN_BUILD=true HOME="$home" HOST_HOME="$home"
@@ -312,14 +358,81 @@ assert_eq "$(resolve_mise n MISE_TOOL=maybe TOOLCHAIN_BUILD=false)" '|maybe' 'no
 out=$( (export TOOLCHAIN_BUILD=false HOME="$TMP/home-plain" HOST_HOME="$TMP/home-plain" PATH="$TMP/misebin:$TMP/bin:$TMP/tools" MISE_TOOL=yes; die() { exit 1; }; source "$ROOT/bin/lib/toolchains.sh"; unset GO_TOOLCHAIN GO_VERSION RUST_VERSION E2E_BROWSER_TOOLCHAIN SECURITY_TOOLCHAIN SECURITY_VERSION SLACKCLI_TOOL SLACKCLI_VERSION; resolve_toolchains; print_toolchain_summary) )
 grep -Fq 'Mise    mode=yes  version=2026.12.10' <<< "$out"
 if grep -Fq 'config=' <<< "$out"; then echo 'mise must not name a config mount' >&2; exit 1; fi
+# The Java toolchain: auto mirrors the host major, yes falls back to the
+# current LTS when the host has none, and a pin must be a plain major number.
+assert_eq "$(resolve_java y none)" '21|auto' 'java auto with host java'
+assert_eq "$(resolve_java n none)" '|auto' 'java auto without host java is off'
+assert_eq "$(resolve_java n none JAVA_TOOLCHAIN=yes)" '25|yes' 'java yes without host falls back to the LTS'
+assert_eq "$(resolve_java y none JAVA_TOOLCHAIN=yes)" '21|yes' 'java yes with host java'
+assert_eq "$(resolve_java y none JAVA_TOOLCHAIN=no)" '|no' 'java no ignores host java'
+assert_eq "$(resolve_java y none JAVA_VERSION=17)" '17|auto' 'java pin turns auto on'
+assert_eq "$(resolve_java n none JAVA_TOOLCHAIN=yes JAVA_VERSION=11)" '11|yes' 'java pin with yes'
+assert_eq "$(resolve_java y none JAVA_TOOLCHAIN=no JAVA_VERSION=17)" '|no' 'java pin with no is ignored'
+assert_eq "$(resolve_java y none 'MOCK_JAVA_OUT=openjdk version "1.8.0_402" on Linux')" '8|auto' 'java legacy 1.8 host maps to major 8'
+assert_eq "$(resolve_java y none 'MOCK_JAVA_OUT=openjdk version "25.0.1" 2025-10-21')" '25|auto' 'java two-component host major'
+assert_eq "$(resolve_java y none 'MOCK_JAVA_OUT=something unparseable')" '|auto' 'java unparseable host output is off'
+# A JAVA_TOOL_OPTIONS set on the host makes java print a banner first; the
+# version line is still found, and a banner with no version stays off.
+assert_eq "$(resolve_java y none 'MOCK_JAVA_OUT=Picked up JAVA_TOOL_OPTIONS: -Djava.awt.headless=true
+openjdk version "17.0.2" 2025-01-21')" '17|auto' 'java host banner before the version line is skipped'
+assert_eq "$(resolve_java y none 'MOCK_JAVA_OUT=Picked up JAVA_TOOL_OPTIONS: -Xmx1g')" '|auto' 'java host output with only a banner is off'
+# macOS: /usr/bin/java is a stub until a JDK exists. A java in PATH with a
+# java_home that fails (no JDK) means auto stays off, and the bare java stub
+# must not have been run. A real JDK home is read from its release file.
+assert_eq "$(resolve_java y stub MOCK_MAC_JAVA=stub)" '|auto' 'mac java stub without JDK is auto off'
+assert_eq "$(resolve_java y stub MOCK_MAC_JAVA=stub MOCK_JAVA_RUN=1)" '|auto' 'mac java stub, bare java not consulted'
+assert_eq "$(resolve_java n stub MOCK_MAC_JAVA=stub MOCK_JAVA_RUN=1 JAVA_TOOLCHAIN=yes)" '25|yes' 'mac yes falls back without a JDK'
+assert_eq "$(resolve_java y home MOCK_MAC_JAVA=home "MOCK_JAVA_HOME=$TMP/mac-jdk/Contents/Home")" '25|auto' 'mac real JDK home resolves the release major, stub java ignored'
+assert_eq "$(resolve_java y empty-home)" '|auto' 'mac empty java_home answer is off'
+assert_eq "$(resolve_java y bad-home)" '|auto' 'mac missing JDK home is off'
+assert_eq "$(resolve_java n home MOCK_MAC_JAVA=home "MOCK_JAVA_HOME=$TMP/mac-jdk/Contents/Home" JAVA_TOOLCHAIN=yes)" '25|yes' 'mac yes with a JDK installs its major'
+assert_eq "$(resolve_java y home MOCK_MAC_JAVA=home "MOCK_JAVA_HOME=$TMP/mac-jdk8/Contents/Home")" '8|auto' 'mac legacy 1.8 release maps to major 8'
+if out=$(resolve_java y none JAVA_VERSION=abc 2>&1); then echo 'java bad pin unexpectedly succeeded' >&2; exit 1; fi
+grep -Fq "JAVA_VERSION must be a Java major version such as 25 (got 'abc')" <<< "$out"
+assert_eq "$(resolve_java y none JAVA_VERSION=abc TOOLCHAIN_BUILD=false)" 'abc|auto' 'non-build bad java pin is kept for the build pass'
+assert_eq "$(resolve_java y none JAVA_VERSION=abc TOOLCHAIN_BUILD=false JAVA_TOOLCHAIN=yes)" 'abc|yes' 'non-build bad java pin is kept under yes'
+# The two passes `start` runs: the non-build pass keeps a bad pin, and the
+# build pass that re-resolves the same configuration dies on it.
+if resolve_java y none JAVA_VERSION=abc TOOLCHAIN_BUILD=false >/dev/null 2>&1 \
+   && resolve_java y none JAVA_VERSION=abc TOOLCHAIN_BUILD=true >/dev/null 2>&1; then
+  echo 'java bad pin survived the build pass' >&2; exit 1
+fi
+# Under auto only, a host major Wolfi does not package falls back to the LTS;
+# a pin is never redirected and yes keeps the host major.
+assert_eq "$(resolve_java y none 'MOCK_JAVA_OUT=openjdk version "9.0.7"')" '25|auto' 'java auto falls back for an unpackaged host major'
+assert_eq "$(resolve_java y none 'MOCK_JAVA_OUT=openjdk version "14.0.2"')" '25|auto' 'java auto falls back for the other unpackaged host major'
+assert_eq "$(resolve_java y none 'MOCK_JAVA_OUT=openjdk version "9.0.7"' JAVA_VERSION=9)" '9|auto' 'java auto keeps an explicit unpackaged pin'
+assert_eq "$(resolve_java y none 'MOCK_JAVA_OUT=openjdk version "9.0.7"' JAVA_TOOLCHAIN=yes)" '9|yes' 'java yes keeps an unpackaged host major'
+# The build-pass warning for an unpackaged host major; the resolve_java helper
+# drops stderr, so this subshell keeps it.
+out=$( (unset GO_TOOLCHAIN RUST_TOOLCHAIN GO_VERSION RUST_VERSION EXTRA_GO_PACKAGES EXTRA_CARGO_PACKAGES \
+        JAVA_TOOLCHAIN JAVA_VERSION TOOLCHAIN_JAVA_HOME_PROBE E2E_BROWSER_TOOLCHAIN BROWSER_VERSION \
+        SECURITY_TOOLCHAIN SECURITY_VERSION SLACKCLI_TOOL SLACKCLI_VERSION MISE_TOOL MISE_VERSION \
+        MOCK_MAC_JAVA MOCK_JAVA_HOME MOCK_JAVA_RUN;
+      export PATH="$TMP/hostjava:$TMP/bin:$TMP/tools" TOOLCHAIN_BUILD=true \
+        MOCK_JAVA_OUT='openjdk version "9.0.7"' JAVA_TOOLCHAIN=auto \
+        HOME="$TMP/home-plain" HOST_HOME="$TMP/home-plain";
+      die() { echo "Error: $*" >&3; exit 1; }
+      # shellcheck source=bin/lib/toolchains.sh
+      source "$ROOT/bin/lib/toolchains.sh"
+      resolve_toolchains >/dev/null
+      printf 'resolved=%s' "$JAVA_VERSION") 2>&1 )
+grep -Fq 'Warning: Java 9 is not packaged by Wolfi; using 25.' <<< "$out"
+if out=$(resolve_java n none JAVA_TOOLCHAIN=maybe 2>&1); then echo 'java maybe unexpectedly succeeded' >&2; exit 1; fi
+grep -Fq "JAVA_TOOLCHAIN must be yes, auto, or no (got 'maybe')" <<< "$out"
+assert_eq "$(resolve_java n none JAVA_TOOLCHAIN=maybe TOOLCHAIN_BUILD=false)" '|maybe' 'non-build bad java mode is not fatal'
+out=$( (export TOOLCHAIN_BUILD=false JAVA_TOOLCHAIN=yes HOME="$TMP/home-plain" HOST_HOME="$TMP/home-plain" PATH="$TMP/bin:$TMP/tools"; die() { exit 1; }; source "$ROOT/bin/lib/toolchains.sh"; unset GO_TOOLCHAIN GO_VERSION RUST_VERSION JAVA_VERSION E2E_BROWSER_TOOLCHAIN SECURITY_TOOLCHAIN SECURITY_VERSION SLACKCLI_TOOL SLACKCLI_VERSION MISE_TOOL MISE_VERSION; resolve_toolchains; print_toolchain_summary) )
+grep -Fq 'Java    mode=yes  version=25' <<< "$out"
+out=$( (export TOOLCHAIN_BUILD=false HOME="$TMP/home-plain" HOST_HOME="$TMP/home-plain" PATH="$TMP/bin:$TMP/tools"; die() { exit 1; }; source "$ROOT/bin/lib/toolchains.sh"; unset GO_TOOLCHAIN GO_VERSION RUST_VERSION JAVA_VERSION E2E_BROWSER_TOOLCHAIN SECURITY_TOOLCHAIN SECURITY_VERSION SLACKCLI_TOOL SLACKCLI_VERSION MISE_TOOL MISE_VERSION; resolve_toolchains; print_toolchain_summary) )
+grep -Fq 'Java    mode=auto version=not installed' <<< "$out"
 # Stubs: one line on stderr, exit 1, named for the right setting.
 mkdir -p "$TMP/stubs"
-for cmd in go gofmt gopls cargo rustc rustup rustfmt cargo-clippy clippy-driver rust-analyzer chromium chromium-browser; do
+for cmd in go gofmt gopls cargo rustc rustup rustfmt cargo-clippy clippy-driver rust-analyzer java javac jar chromium chromium-browser; do
   ln -s "$ROOT/scripts/toolchain-stub.sh" "$TMP/stubs/$cmd"
   rc=0; err=$("$TMP/stubs/$cmd" --version 2>&1 >/dev/null) || rc=$?
   assert_eq "$rc" 1 "$cmd exit"
   assert_eq "$(printf '%s\n' "$err" | wc -l | tr -d ' ')" 1 "$cmd lines"
-  case "$cmd" in go*) tc=go; var=GO_TOOLCHAIN ;; chromium*) tc=browser; var=E2E_BROWSER_TOOLCHAIN ;; *) tc=rust; var=RUST_TOOLCHAIN ;; esac
+  case "$cmd" in go*) tc=go; var=GO_TOOLCHAIN ;; cargo*|rust*) tc=rust; var=RUST_TOOLCHAIN ;; java|javac|jar) tc=java; var=JAVA_TOOLCHAIN ;; chromium*) tc=browser; var=E2E_BROWSER_TOOLCHAIN ;; *) tc=rust; var=RUST_TOOLCHAIN ;; esac
   assert_eq "$err" "$tc toolchain is not installed in harness-docker; set $var=yes in config/.env and run harness-docker-ctrl rebuild" "$cmd message"
 done
 
@@ -342,6 +455,7 @@ render() { # VAR=value... -> compose config of the base file plus the toolchain 
     # The mocked uname keeps the rustup generation name off the real machine.
     export PATH="$TMP/tools:$PATH"
     unset GOPATH CARGO_HOME SCCACHE SCCACHE_DIR SCCACHE_CACHE_SIZE GO_VERSION RUST_VERSION \
+      JAVA_VERSION \
       RUSTUP_SANDBOX_DIR \
       E2E_BROWSER_TOOLCHAIN SECURITY_TOOLCHAIN SECURITY_VERSION \
       PUPPETEER_SKIP_DOWNLOAD PUPPETEER_EXECUTABLE_PATH PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD \
@@ -380,6 +494,13 @@ done
 out=$(render E2E_BROWSER_TOOLCHAIN=yes RUST_VERSION=1.85.0)
 grep -Fq 'RUSTC_WRAPPER: sccache' <<< "$out"
 grep -Fq 'PUPPETEER_EXECUTABLE_PATH: /usr/bin/chromium-browser' <<< "$out"
+# Java on: JAVA_HOME reaches the container through the compose override, set
+# only when the toolchain is on, so a JDK from EXTRA_PACKAGES is not hidden
+# behind a dangling variable.
+out=$(render JAVA_VERSION=25)
+grep -Fq 'JAVA_HOME: /usr/lib/jvm/harness-docker-java' <<< "$out"
+out=$(render)
+if grep -Fq 'JAVA_HOME' <<< "$out"; then echo 'JAVA_HOME set while the Java toolchain is off' >&2; exit 1; fi
 grep -Fq 'ARG PUPPETEER' "$ROOT/Dockerfile" && { echo 'driver variable must not be an image ARG' >&2; exit 1; }
 grep -Fq 'ENV PUPPETEER' "$ROOT/Dockerfile" && { echo 'driver variable must not be an image ENV' >&2; exit 1; }
 if grep -Eq 'PUPPETEER|PLAYWRIGHT' "$ROOT/docker-compose.yml"; then echo 'driver variable must not be a compose build arg or environment entry' >&2; exit 1; fi
@@ -631,7 +752,29 @@ if grep -Eq 'install-toolchain-stubs.sh /out slackcli' "$ROOT/Dockerfile"; then 
 if grep -Eq 'install-toolchain-stubs.sh /out mise' "$ROOT/Dockerfile"; then echo 'mise needs no stub' >&2; exit 1; fi
 # The prune helper runs in the same RUN as each apk transaction: base, daily
 # upgrade, Rust extras, browser packages, and security packages.
-if [ "$(grep -Fc '&& sh /usr/local/lib/harness-docker/prune-wolfi-image.sh' "$ROOT/Dockerfile")" -ne 5 ]; then echo 'prune helper must run in all five apk layers' >&2; exit 1; fi
+if [ "$(grep -Fc '&& sh /usr/local/lib/harness-docker/prune-wolfi-image.sh' "$ROOT/Dockerfile")" -ne 6 ]; then echo 'prune helper must run in all six apk layers' >&2; exit 1; fi
+# The Java packages come only with the Java toolchain on, as Wolfi packages of
+# the resolved major, and the off state installs only the stubs.
+grep -Fq 'FROM base AS install-java' "$ROOT/Dockerfile"
+grep -Fq 'ARG JAVA_VERSION=""' "$ROOT/Dockerfile"
+grep -Fq 'install-toolchain-stubs.sh /out java javac jar' "$ROOT/Dockerfile"
+awk '/^FROM base AS install-java/ {s=1} /^# ── Upstream release binaries/ {s=0} s' "$ROOT/Dockerfile" | grep -Fq 'if [ -z "$JAVA_VERSION" ]'
+grep -Fq 'apk add --no-cache "openjdk-${JAVA_VERSION}" "openjdk-${JAVA_VERSION}-default-jdk"' "$ROOT/Dockerfile"
+# The jar smoke test must not use jar --version, which JDK 8 does not have.
+grep -Fq 'jar cf /tmp/jar-smoke/smoke.jar -C /tmp/jar-smoke Sentinel.txt' "$ROOT/Dockerfile"
+grep -Fq 'jar --version' "$ROOT/Dockerfile" && { echo 'jar --version must not be a smoke check (JDK 8)' >&2; exit 1; }
+# JAVA_HOME resolves through symlinks and is verified to name a JDK home.
+grep -Fq 'javac_real=$(readlink -f "$(command -v javac)")' "$ROOT/Dockerfile"
+grep -Fq 'test -f /usr/lib/jvm/harness-docker-java/release' "$ROOT/Dockerfile"
+# JAVA_HOME is set from the compose file, only when the toolchain is on, so a
+# JDK from EXTRA_PACKAGES is not hidden behind a dangling variable.
+grep -Fq 'ENV JAVA_HOME' "$ROOT/Dockerfile" && { echo 'JAVA_HOME must not be an unconditional image ENV' >&2; exit 1; }
+grep -Fq 'JAVA_HOME: /usr/lib/jvm/harness-docker-java' "$ROOT/bin/lib/toolchains.sh"
+grep -Fq 'rm -f /usr/local/bin/java /usr/local/bin/javac /usr/local/bin/jar' "$ROOT/Dockerfile"
+# The java stub case names the right setting.
+grep -Fq 'java|javac|jar) toolchain=java; setting=JAVA_TOOLCHAIN' "$ROOT/scripts/toolchain-stub.sh"
+# The Java build argument passes through compose.
+grep -Fq 'JAVA_VERSION: ${JAVA_VERSION:-}' "$ROOT/docker-compose.yml"
 # pi reads its own docs/ and examples/ at runtime; only dependency docs and
 # tests may be pruned.
 if grep -Fq '"$pi_package/docs"' "$ROOT/Dockerfile" || grep -Fq '"$pi_package/examples"' "$ROOT/Dockerfile"; then echo 'pi runtime docs/examples must not be deleted' >&2; exit 1; fi

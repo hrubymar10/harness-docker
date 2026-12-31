@@ -121,6 +121,7 @@ Go and Rust are optional. Each is switched in `config/.env`:
 | --- | --- | --- |
 | `GO_TOOLCHAIN` | `yes`, `auto`, `no` | `auto` |
 | `RUST_TOOLCHAIN` | `yes`, `auto`, `no` | `auto` |
+| `JAVA_TOOLCHAIN` | `yes`, `auto`, `no` | `auto` |
 
 Any other value stops the controller with an error. The controller resolves each
 toolchain on the host before the build:
@@ -134,6 +135,25 @@ toolchain on the host before the build:
 - `auto` installs the host's version, and nothing when the host has no such tool.
   **A host without Go no longer gets Go in the image by default.**
 - `no` never installs it.
+
+Java resolves like the language toolchains but carries no network lookup: the
+resolved version is a major, because that is what names Wolfi's
+`openjdk-<major>` package. `yes` installs the host's Java major (from
+`java -version`), or `25`, the current LTS, when the host has none; `auto`
+installs the host's major and nothing when the host has no `java`; `no` never
+installs it. `JAVA_VERSION` pins a major when the toolchain is on; a value that
+is not a plain major number stops the build, and under `no` it is ignored, with
+a note. Under `auto`, a host major that Wolfi does not package falls back to
+`25` with a warning, because the build would otherwise fail installing
+`openjdk-<major>`; the packaged majors are hardcoded in `bin/lib/toolchains.sh`
+(today 7, 8 and 10–27, without 9 and 14) and grow with Wolfi, so a host on a
+newer unpackaged major also falls back until the list is updated. An explicit
+pin is never redirected and still fails the build. A host Java 8
+(`1.8.0_402`) resolves to major `8`. The image installs
+`openjdk-<major>` and its `openjdk-<major>-default-jdk` meta package, so `java`,
+`javac` and `jar` all resolve and `JAVA_HOME` points at the JDK home, about
+260 MB when on. Maven and Gradle are not installed; add them through
+`EXTRA_PACKAGES` (`maven` or `gradle-9`).
 
 A host Go release candidate or beta (`go1.25rc1`) is used as printed. A host
 `rustc` that is a nightly or beta (`1.87.0-nightly`) names a stable release that
@@ -149,7 +169,8 @@ on, and is ignored, with a note, when the mode is `no`. The resolved version is
 the build argument, and an empty one means off. `harness-docker-ctrl status` and
 the build output list each toolchain's configured mode and version
 (`Toolchains (configured):`), which is what the next build will install, not what
-a running generation already has.
+a running generation already has. `JAVA_VERSION` pins the Java major the same
+way.
 
 Each toolchain builds in its own Dockerfile stage keyed on its version, so
 switching one on or off, or changing its version, rebuilds only that stage and
@@ -216,8 +237,8 @@ carries `shellcheck` from its own pinned upstream release stage, always on.
 
 When a toolchain is off the image carries stub commands instead: `go`, `gofmt`,
 and `gopls`, or `cargo`, `rustc`, `rustup`, `rustfmt`, `cargo-clippy`,
-`clippy-driver`, and `rust-analyzer`. Each prints
-`<go|rust> toolchain is not installed in harness-docker; set <GO|RUST>_TOOLCHAIN=yes in config/.env and run harness-docker-ctrl rebuild`
+`clippy-driver`, and `rust-analyzer`, or `java`, `javac`, and `jar`. Each prints
+`<go|rust|java> toolchain is not installed in harness-docker; set <GO|RUST|JAVA>_TOOLCHAIN=yes in config/.env and run harness-docker-ctrl rebuild`
 to stderr and exits 1. The real binaries replace them when the toolchain is on.
 A stub is skipped for a command the image already has, so a toolchain installed
 through `EXTRA_PACKAGES` (a Wolfi `cargo`, for example) is left alone when its
