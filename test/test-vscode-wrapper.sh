@@ -6,12 +6,22 @@ TMP=$(mktemp -d); source "$ROOT/test/fixture-root.sh"; make_fixture_root
 POINTER="$ROOT/config/.current-generation"
 restore() {
   local i
-  pkill -KILL -f "$TMP/" 2>/dev/null || true
-  for ((i = 0; i < 50; i++)); do
+  # Kill repeatedly: a detached process can fork just as the previous scan
+  # ran. The launcher's detached watchdog and retired reaper carry the temp
+  # tree in their command line; wait until no matching process is left.
+  for ((i = 0; i < 100; i++)); do
+    pkill -KILL -f "$TMP/" 2>/dev/null || true
     pgrep -f "$TMP/" >/dev/null 2>&1 || break
     sleep 0.05
   done
-  rm -rf "$TMP"
+  # A writer racing a scan can recreate an entry while the tree is removed;
+  # retry until it stays gone instead of failing on "Directory not empty".
+  for ((i = 0; i < 40; i++)); do
+    pkill -KILL -f "$TMP/" 2>/dev/null || true
+    rm -rf "$TMP" 2>/dev/null || true
+    [[ ! -e "$TMP" ]] && break
+    sleep 0.05
+  done
 }
 trap restore EXIT
 mkdir -p "$TMP/bin"
