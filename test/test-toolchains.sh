@@ -865,6 +865,28 @@ if grep 'npm install' "$ROOT/Dockerfile" | sed 's/#.*//' | tr ' ' '\n' | grep -F
 grep -Fq 'install-toolchain-stubs.sh /out chromium chromium-browser' "$ROOT/Dockerfile"
 # The image keeps the host-mirrored bin directories ahead of the toolchains.
 awk '/^ENV PATH="\/usr\/local\/go\/bin/ {g=NR} /^ENV PATH="\$\{HOST_HOME\}\/.local\/bin/ {l=NR} END {exit !(g && l && l > g)}' "$ROOT/Dockerfile"
+# The Claude install stage downloads the installer to a file instead of piping
+# it into a shell: a pipe makes its status the shell's, so a failed download
+# would run an empty script, exit 0, and let BuildKit cache an empty install
+# layer. The stage retries the download and smoke-checks the installed CLI.
+claude_stage=$(awk '/^FROM base AS install-claude/ {s=1; next} s && /^FROM / {s=0} s' "$ROOT/Dockerfile")
+[[ -n "$claude_stage" ]] || { echo 'missing install-claude stage' >&2; exit 1; }
+if grep -Eq '\| *(ba)?sh' <<< "$claude_stage"; then echo 'the Claude install stage must not pipe the installer into a shell' >&2; exit 1; fi
+grep -Fq 'curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 -o "$tmp" https://claude.ai/install.sh' <<< "$claude_stage" || { echo 'the Claude install stage must download the installer to a file with retries' >&2; exit 1; }
+if grep -Fq 'bash "$tmp"' <<< "$claude_stage"; then :; else echo 'the Claude install stage must run the downloaded installer' >&2; exit 1; fi
+grep -Fq '"${HOME}/.local/bin/claude" --version' <<< "$claude_stage" || { echo 'the Claude install stage must smoke-check the installed CLI' >&2; exit 1; }
+# The uv install stage has the same weakness: no RUN may pipe curl into a
+# shell, including through env (| env … sh). Chained curl downloads that write
+# files are fine; only a pipe feeding a shell hides the download's status.
+uv_line=$(grep -n 'astral.sh/uv/install.sh' "$ROOT/Dockerfile" | cut -d: -f1 | head -n 1)
+[[ -n "$uv_line" ]] || { echo 'missing uv install stage' >&2; exit 1; }
+grep -Fq 'curl -LsSf --retry 3 --retry-all-errors --connect-timeout 20 -o "$tmp" https://astral.sh/uv/install.sh' <(sed -n "$((uv_line - 4)),$((uv_line + 4))p" "$ROOT/Dockerfile") || { echo 'the uv install stage must download the installer to a file with retries' >&2; exit 1; }
+grep -Fq 'env UV_INSTALL_DIR=/usr/local/bin sh "$tmp"' <(sed -n "$((uv_line - 4)),$((uv_line + 4))p" "$ROOT/Dockerfile") || { echo 'the uv install stage must run the downloaded installer' >&2; exit 1; }
+grep -Fq '/usr/local/bin/uv --version' <(sed -n "$((uv_line - 4)),$((uv_line + 8))p" "$ROOT/Dockerfile") || { echo 'the uv install stage must smoke-check uv' >&2; exit 1; }
+# Continuation lines join into one RUN, so check the whole Dockerfile with
+# continuations collapsed: every `|` followed by sh/bash (directly or through
+# env) that a curl could feed must be absent.
+if tr '\n' ' ' < "$ROOT/Dockerfile" | grep -Eq 'curl [^&;]*\| *(env [^|]* )?(ba)?sh'; then echo 'a RUN pipes curl into a shell' >&2; exit 1; fi
 
 # Both off: nothing extra at all.
 assert_eq "$( (export HOST_HOME="$home" HOME="$home"; unset GO_VERSION RUST_VERSION GOPATH E2E_BROWSER_TOOLCHAIN SECURITY_TOOLCHAIN SECURITY_VERSION OBSERVABILITY_TOOLCHAIN OBSERVABILITY_VERSION; source "$ROOT/bin/lib/toolchains.sh"; toolchain_compose_yaml) )" '' 'both off emits nothing'

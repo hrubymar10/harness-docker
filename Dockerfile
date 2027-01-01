@@ -128,7 +128,15 @@ ARG EXTRA_PACKAGES=""
 RUN if [ -n "$EXTRA_PACKAGES" ]; then apk add --no-cache $EXTRA_PACKAGES; fi
 
 # ── uv / uvx (Python package runner) ────────────────────────────────
-RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh
+# The installer is downloaded to a file and run from it: piping curl into a
+# shell would make the pipe's status the shell's, so a failed download could
+# run an empty script, exit 0, and let BuildKit cache an empty layer.
+RUN set -eu \
+    && tmp=$(mktemp) \
+    && curl -LsSf --retry 3 --retry-all-errors --connect-timeout 20 -o "$tmp" https://astral.sh/uv/install.sh \
+    && env UV_INSTALL_DIR=/usr/local/bin sh "$tmp" \
+    && rm -f "$tmp" \
+    && /usr/local/bin/uv --version
 
 # Toolchain locations; the host-mirrored bin directories below stay ahead of them.
 ENV PATH="/usr/local/go/bin:/usr/local/cargo/bin:${PATH}"
@@ -529,15 +537,23 @@ RUN if [ -n "$CODEX_VERSION" ]; then \
     && "$vendored_rg" --version
 
 # install.sh with no argument installs the `latest` release, which is the value
-# CC_REFRESH is keyed on (see harness-versions.sh).
+# CC_REFRESH is keyed on (see harness-versions.sh). The installer is downloaded
+# to a file and run from it: piping curl into bash would make the pipe's status
+# bash's, so a failed download could hand bash an empty script, exit 0, and let
+# BuildKit cache an empty install layer that hides the failure on every rebuild.
 FROM base AS install-claude
 ARG CC_VERSION=""
 ARG CC_REFRESH=""
 USER ${HOST_USER}
-RUN curl -fsSL https://claude.ai/install.sh | bash \
+RUN set -eu \
+    && tmp=$(mktemp) \
+    && curl -fsSL --retry 3 --retry-all-errors --connect-timeout 20 -o "$tmp" https://claude.ai/install.sh \
+    && bash "$tmp" \
+    && rm -f "$tmp" \
     && if [ -n "$CC_VERSION" ]; then \
          "${HOME}/.local/bin/claude" update --target "$CC_VERSION"; \
-       fi
+       fi \
+    && "${HOME}/.local/bin/claude" --version
 
 # The Antigravity CLI is a closed Google binary distributed as a tarball from
 # Google Cloud Storage, not a package registry; Google's auto-updater manifest
